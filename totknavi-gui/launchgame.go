@@ -103,6 +103,9 @@ func (a *App) LaunchGame() map[string]any {
 	if pid, name := findGameProcess(a.emuMode()); pid != 0 {
 		running := strings.ToLower(gwProcessPath(pid))
 		if exe == "" || running == "" || running == strings.ToLower(exe) {
+			if isPCGameProcess(name) {
+				go a.maximizeGameWindowWhenReady(pid)
+			}
 			return map[string]any{"ok": true, "already": true, "pid": pid, "name": name}
 		}
 	}
@@ -119,6 +122,10 @@ func (a *App) LaunchGame() map[string]any {
 	_ = cmd.Process.Release()
 	a.rememberGameExe(exe)
 	a.guiLog("启动游戏：%s (PID %d)", exe, pid)
+	if isPCGameProcess(filepath.Base(exe)) {
+		// 游戏窗口要等 romfs / 着色器加载完才出现，放到后台等，不阻塞按钮返回。
+		go a.maximizeGameWindowWhenReady(uint32(pid))
+	}
 	return map[string]any{"ok": true, "pid": pid, "exe": exe}
 }
 

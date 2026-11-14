@@ -35,12 +35,14 @@ var (
 	gwOpenProcess      = gwKernel32.NewProc("OpenProcess")
 	gwTerminateProcess = gwKernel32.NewProc("TerminateProcess")
 	gwQueryFullPath    = gwKernel32.NewProc("QueryFullProcessImageNameW")
+	gwGetExitCode      = gwKernel32.NewProc("GetExitCodeProcess")
 )
 
 const (
 	th32csSnapProcess              = 0x00000002
 	processTerminate               = 0x0001
 	processQueryLimitedInformation = 0x1000
+	processStillActive             = 259
 
 	// 轮询与去抖
 	gamePollInterval = 1 * time.Second
@@ -64,6 +66,24 @@ func gwProcessPath(pid uint32) string {
 		return ""
 	}
 	return string(utf16.Decode(buf[:size]))
+}
+
+// gwProcessAlive 判断进程是否仍在运行。等待游戏窗口期间用它提前结束轮询，
+// 避免游戏启动失败/中途退出后还白等满超时。
+func gwProcessAlive(pid uint32) bool {
+	if pid == 0 {
+		return false
+	}
+	h, _, _ := gwOpenProcess.Call(processQueryLimitedInformation, 0, uintptr(pid))
+	if h == 0 {
+		return false
+	}
+	defer gwClose(h)
+	var code uint32
+	if r, _, _ := gwGetExitCode.Call(h, uintptr(unsafe.Pointer(&code))); r == 0 {
+		return false
+	}
+	return code == processStillActive
 }
 
 // ProcessEntry32W 与 Windows PROCESSENTRY32W 布局一致（x64 = 568 字节）。

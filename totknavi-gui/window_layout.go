@@ -336,6 +336,20 @@ func wlMoveMaximize(hwnd uintptr, work wlRect) bool {
 	return r != 0
 }
 
+// wlMaximize 把窗口设为最大化，保留原有还原位置；异步投递，不抢焦点。
+// 用于游戏窗口：只进入「窗口化最大化」，不改全屏状态。
+func wlMaximize(hwnd uintptr) bool {
+	var wp wlWindowPlacement
+	wp.Length = uint32(unsafe.Sizeof(wp))
+	if r, _, _ := wlGetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp))); r == 0 {
+		return false
+	}
+	wp.Flags = wpfAsyncWindowPlacement
+	wp.ShowCmd = swShowMaximized
+	r, _, _ := wlSetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp)))
+	return r != 0
+}
+
 // wlApplyPlacement 把快照原样写回窗口（保留原来的 ShowCmd，最大化/普通都还原）。
 func wlApplyPlacement(hwnd uintptr, wp wlWindowPlacement) bool {
 	wp.Flags = wpfAsyncWindowPlacement
