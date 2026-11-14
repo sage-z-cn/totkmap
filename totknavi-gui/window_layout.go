@@ -43,6 +43,7 @@ const (
 	monitorDefaultToNearest = 2
 	monitorInfoPrimary      = 1 // MONITORINFOF_PRIMARY
 
+	swShowNormal    = 1
 	swShowMinimized = 2
 	swShowMaximized = 3
 
@@ -322,18 +323,41 @@ func wlPickTarget(monitors []wlMonitor, preferred string) (wlMonitor, bool) {
 	return best, true
 }
 
+// wlSetPlacement 把目标 placement 写到窗口上。
+//
+// ★ 关键坑一：目标为最大化、而窗口当前已经最大化时，单次 SetWindowPlacement
+// 虽然返回非 0（看起来成功），却不会换显示器——Windows 只在「普通 → 最大化」
+// 的状态切换时才按 rcNormalPosition 选屏。所以必须先取消最大化、把窗口落到
+// 目标位置，再最大化。
+//
+// ★ 关键坑二：不能带 WPF_ASYNCWINDOWPLACEMENT。实测异步投递时两步会被合并/延迟，
+// 窗口停在「已取消最大化但没换屏」的中间态；同步调用（Flags=0）跨线程照样安全，
+// 调用返回时窗口已在目标屏，可以立刻读回坐标复核。
+func wlSetPlacement(hwnd uintptr, want wlWindowPlacement) bool {
+	var cur wlWindowPlacement
+	cur.Length = uint32(unsafe.Sizeof(cur))
+	haveCur := false
+	if r, _, _ := wlGetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&cur))); r != 0 {
+		haveCur = true
+	}
+	if haveCur && want.ShowCmd == swShowMaximized && cur.ShowCmd == swShowMaximized {
+		step := cur
+		step.Flags = 0
+		step.ShowCmd = swShowNormal
+		step.NormalPosition = want.NormalPosition
+		if r, _, _ := wlSetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&step))); r == 0 {
+			return false
+		}
+	}
+	want.Flags = 0
+	want.Length = uint32(unsafe.Sizeof(want))
+	r, _, _ := wlSetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&want)))
+	return r != 0
+}
+
 // wlMoveMaximize 在目标显示器的 work area 上最大化窗口，不抢焦点。
 func wlMoveMaximize(hwnd uintptr, work wlRect) bool {
-	var wp wlWindowPlacement
-	wp.Length = uint32(unsafe.Sizeof(wp))
-	if r, _, _ := wlGetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp))); r == 0 {
-		return false
-	}
-	wp.Flags = wpfAsyncWindowPlacement
-	wp.ShowCmd = swShowMaximized
-	wp.NormalPosition = work
-	r, _, _ := wlSetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp)))
-	return r != 0
+	return wlSetPlacement(hwnd, wlWindowPlacement{ShowCmd: swShowMaximized, NormalPosition: work})
 }
 
 // wlMaximize 把窗口设为最大化，保留原有还原位置；异步投递，不抢焦点。
@@ -352,10 +376,53 @@ func wlMaximize(hwnd uintptr) bool {
 
 // wlApplyPlacement 把快照原样写回窗口（保留原来的 ShowCmd，最大化/普通都还原）。
 func wlApplyPlacement(hwnd uintptr, wp wlWindowPlacement) bool {
-	wp.Flags = wpfAsyncWindowPlacement
-	wp.Length = uint32(unsafe.Sizeof(wp))
-	r, _, _ := wlSetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp)))
-	return r != 0
+	return wlSetPlacement(hwnd, wp)
+}
+
+// wlWindowCenterOn 判断窗口中心是否落在指定显示器内。
+// 用中心而不是整个矩形：最大化窗口的四边会比显示器各多出约 8px。
+func wlWindowCenterOn(hwnd uintptr, mon wlRect) bool {
+	var r wlRect
+	if x, _, _ := wlGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); x == 0 {
+		return false
+	}
+	return mon.contains(r.Left+r.width()/2, r.Top+r.height()/2)
+}
+
+// wlMonitorAtPoint 返回矩形中心所在的显示器。
+func wlMonitorAtPoint(monitors []wlMonitor, r wlRect) (wlMonitor, bool) {
+	cx := r.Left + r.width()/2
+	cy := r.Top + r.height()/2
+	for _, m := range monitors {
+		if m.Info.Monitor.contains(cx, cy) {
+			return m, true
+		}
+	}
+	return wlMonitor{}, false
+}
+
+// wlForceToWork 用 SetWindowPos 把窗口硬摆到显示器 work 区（不激活、不改 Z 序），
+// 作为 SetWindowPlacement 没生效时的兜底。
+func wlForceToWork(hwnd uintptr, work wlRect) {
+	wlSetWindowPos.Call(hwnd, 0,
+		uintptr(work.Left), uintptr(work.Top),
+		uintptr(work.width()), uintptr(work.height()),
+		swpNoZOrder|swpNoActivate)
+}
+
+// wlNormalizeHome 把「最大化窗口的还原位置」对齐到窗口实际所在的显示器。
+//
+// 旧版本移屏只改写了 rcNormalPosition 却没能真的换屏，会留下「窗口在主屏、
+// 还原位置在副屏」的错位状态：直接拿它当归位点，游戏退出时窗口会被还原到副屏。
+func wlNormalizeHome(wp wlWindowPlacement, curMon wlMonitor, curMonOK bool, monitors []wlMonitor) wlWindowPlacement {
+	if !curMonOK || wp.ShowCmd != swShowMaximized {
+		return wp
+	}
+	if m, found := wlMonitorAtPoint(monitors, wp.NormalPosition); found && m.Name == curMon.Name {
+		return wp
+	}
+	wp.NormalPosition = curMon.Info.Work
+	return wp
 }
 
 // wlMonitorOf 返回窗口当前所在的显示器。
@@ -435,19 +502,34 @@ func (a *App) ArrangeWindowForGame() map[string]any {
 		return map[string]any{"ok": false, "reason": "navi-window-not-found"}
 	}
 
-	// 已经在目标屏且已最大化：幂等返回，且不再记快照（避免把副屏当成原始位置）。
-	movedAlready := false
-	if mon, ok := wlMonitorOf(monitors, naviHwnd); ok && mon.Name == target.Name {
-		if zoomed, _, _ := wlIsZoomed.Call(naviHwnd); zoomed != 0 {
-			movedAlready = true
-		}
+	curMon, curMonOK := wlMonitorOf(monitors, naviHwnd)
+	curZoomed, _, _ := wlIsZoomed.Call(naviHwnd)
+	onTarget := curMonOK && curMon.Name == target.Name
+	primary, hasPrimary := wlPrimaryMonitor(monitors)
+
+	// 归位点（游戏退出时窗口该回哪里）：
+	//  - 正常情况 = 移屏前的位置（实际所在显示器，修正旧版留下的 rcNormal 错位）；
+	//  - 移屏前窗口已经在副屏（上一局遗留/用户自己放的）→ 用「主屏最大化」兜底，
+	//    否则"还原"只会还到副屏，看起来就像没还原。
+	home := wlNormalizeHome(before, curMon, curMonOK, monitors)
+	if onTarget && hasPrimary && primary.Name != target.Name {
+		home = wlWindowPlacement{ShowCmd: swShowMaximized, NormalPosition: primary.Info.Work}
 	}
-	if movedAlready {
-		a.guiLog("窗口联动：TOTKnavi 已在 %s 上最大化，无需移动", target.Name)
+
+	// 已经在目标屏且已最大化：幂等返回，但归位点仍要记，游戏退出才能回主屏。
+	if onTarget && curZoomed != 0 {
+		a.mu.Lock()
+		if !a.windowSaved {
+			a.savedPlacement = home
+			a.windowSaved = true
+		}
+		a.moveTargetName = target.Name
+		a.mu.Unlock()
+		a.guiLog("窗口联动：TOTKnavi 已在 %s 上最大化，无需移动（退出时还原到主屏）", target.Name)
 		return map[string]any{"ok": true, "moved": false, "reason": "already-there", "targetId": target.Name}
 	}
 
-	if r, _, _ := wlIsIconic.Call(naviHwnd); r != 0 {
+	if iconic, _, _ := wlIsIconic.Call(naviHwnd); iconic != 0 {
 		a.guiLog("窗口联动：TOTKnavi 窗口已最小化，跳过移屏（不打扰游戏）")
 		return map[string]any{"ok": false, "reason": "navi-minimized"}
 	}
@@ -456,16 +538,26 @@ func (a *App) ArrangeWindowForGame() map[string]any {
 		a.guiLog("窗口联动：移动到 %s 失败（SetWindowPlacement 返回 0）", target.Name)
 		return map[string]any{"ok": false, "reason": "move-failed"}
 	}
+	// 复核：SetWindowPlacement 对已最大化窗口存在「返回成功但没换屏」的情况，
+	// 读回窗口坐标确认，必要时用 SetWindowPos 兜底再最大化一次。
+	if !wlWindowCenterOn(naviHwnd, target.Info.Monitor) {
+		wlForceToWork(naviHwnd, target.Info.Work)
+		wlMoveMaximize(naviHwnd, target.Info.Work)
+	}
+	if !wlWindowCenterOn(naviHwnd, target.Info.Monitor) {
+		a.guiLog("窗口联动：移动到 %s 后窗口仍在原显示器（SetWindowPlacement 未生效），取消本次移屏", target.Name)
+		return map[string]any{"ok": false, "reason": "move-failed"}
+	}
 
 	a.mu.Lock()
 	if !a.windowSaved {
-		a.savedPlacement = before
+		a.savedPlacement = home
 		a.windowSaved = true
 	}
 	a.moveTargetName = target.Name
 	a.mu.Unlock()
 
-	primary, _ := wlPrimaryMonitor(monitors)
+	primary, _ = wlPrimaryMonitor(monitors)
 	a.guiLog("窗口联动：主屏 %s [%d,%d %dx%d] → TOTKnavi 移到副屏 %s [%d,%d %dx%d] 并最大化",
 		primary.Name, primary.Info.Monitor.Left, primary.Info.Monitor.Top, primary.Info.Monitor.width(), primary.Info.Monitor.height(),
 		target.Name, target.Info.Monitor.Left, target.Info.Monitor.Top, target.Info.Monitor.width(), target.Info.Monitor.height())
@@ -529,6 +621,23 @@ func (a *App) restoreNaviWindowIfNeeded() {
 	if !wlApplyPlacement(hwnd, wp) {
 		a.guiLog("窗口联动：游戏退出，还原窗口位置失败（保留快照待下次）")
 		return
+	}
+	// 复核：已最大化窗口单次 SetWindowPlacement 可能没换屏，读回坐标确认。
+	// 最小化状态（ShowCmd=SW_SHOWMINIMIZED）坐标不更新，跳过复核。
+	if iconic == 0 && len(mons) > 0 {
+		if home, ok := wlMonitorAtPoint(mons, wp.NormalPosition); ok {
+			if !wlWindowCenterOn(hwnd, home.Info.Monitor) {
+				wlForceToWork(hwnd, home.Info.Work)
+				if wp.ShowCmd == swShowMaximized {
+					wlMoveMaximize(hwnd, home.Info.Work)
+				}
+			}
+			if !wlWindowCenterOn(hwnd, home.Info.Monitor) {
+				cur, _ := wlMonitorOf(mons, hwnd)
+				a.guiLog("窗口联动：还原后窗口仍在 %s（期望 %s），保留快照待下次", cur.Name, home.Name)
+				return
+			}
+		}
 	}
 	a.clearWindowSnapshot()
 	a.guiLog("窗口联动：游戏退出，TOTKnavi 已还原到自动移屏前的位置")
