@@ -216,6 +216,9 @@ func runTracker(p Platform, plat *totkpcPlatform, anchor *[3]float32, addr uintp
 	shrineMode := false
 	var shrineEntrance [3]float32
 	var shrineName string
+	// shrineBogus 统计神庙锁定期间连续出现「残影锁」的拍数（见下方出庙判定）。
+	shrineBogus := 0
+	const shrineBogusMax = 30 // 约 3s（tickInterval=100ms），超过即认为是真实出庙
 
 	if lockedAddr == 0 {
 		// ① 主路径：静态指针链直读秒锁（零扫描、无需存档锚点，开局秒锁）
@@ -270,6 +273,13 @@ func runTracker(p Platform, plat *totkpcPlatform, anchor *[3]float32, addr uintp
 				pstate.bumpRescan()
 				fmt.Printf("  [rescan] 静态指针重锁成功 → 0x%X (%.1f, %.1f, %.1f)\n", lockedAddr, sPos[0], sPos[1], sPos[2])
 			} else {
+				// 神庙锁定期间不用存档锚点重扫（同 tick 路径的说明：锚点可能停在
+				// 传送前的层，扫描必然锁到锚点附近的残影槽）。静态链可用时上面已升阶，
+				// 这里保持神庙入口坐标不动。
+				if shrineMode {
+					fmt.Println("  [rescan] 神庙锁定期间跳过扫描重锁，保持神庙入口坐标")
+					continue
+				}
 				var ref *[3]float32
 				if hasPrev {
 					mem := [3]float32{prev[0], prev[2] + elevBias, -prev[1]}
@@ -342,6 +352,13 @@ func runTracker(p Platform, plat *totkpcPlatform, anchor *[3]float32, addr uintp
 					pstate.bumpLock()
 					logEvent("  [lock] ★ [LEVEL-1 静态直读] 延迟重试命中主模块静态真身指针链 0x%X，自动锁定 (%.1f, %.1f, %.1f)",
 						lockedAddr, sPos[0], sPos[1], sPos[2])
+				} else if shrineMode {
+					// 神庙锁定期间禁止用存档锚点扫描重锁：锚点可能还停在传送前的层
+					// （实测是地底 -674m），而扫描门禁要求「距锚点 <= 120m」，于是必然
+					// 锁到锚点附近的残影槽，读出大世界坐标后把神庙锁定直接打穿。
+					// 静态链是直达玩家的指针，与所在层无关，上面已优先尝试，这里只兜住扫描。
+					onTick(shrineEntrance, 0, false, true, "shrine")
+					continue
 				} else if newAddr, newCands, ok := scanForPlayer(p, plat, anchor); ok {
 					lockedAddr = newAddr
 					cands = newCands
@@ -454,12 +471,39 @@ func runTracker(p Platform, plat *totkpcPlatform, anchor *[3]float32, addr uintp
 			// ① 神庙副本锁定判定（Shrine Hold）
 			isShrine := isShrineScale(cur)
 			if shrineMode {
-				curShrineName, _ := nearestShrine(cur)
-				curTowerName, _ := nearestTower(cur)
-				if !isShrine || dist3(cur, shrineEntrance) < 35.0 || curShrineName != "" || curTowerName != "" {
-					// 出庙：脱离神庙本地微小尺度，或回到大世界神庙门口，或传送到其他地标
+				switch kind, why := classifyShrineExit(cur, shrineEntrance); kind {
+				case shrineExitBogus:
+					// 坐标跳到远处且不在任何地标：玩家不可能从神庙里「走」到几公里外，
+					// 这是锁到了残影槽（实测为传送前的地底旧坐标 -674m，判层成地下 19）。
+					// 丢掉这个坏锁并保持大门入口，让静态链在下一拍重新给出权威坐标。
+					shrineBogus++
+					logEvent("  [shrine] 疑似残影锁 #%d %s，保持神庙入口不解除锁定", shrineBogus, why)
+					if shrineBogus > shrineBogusMax {
+						// 兜底：连续多拍都对不上，说明不是残影而是真的离开了神庙。
+						// 正常解除，避免状态卡死。
+						shrineMode = false
+						shrineBogus = 0
+						logEvent("  [shrine] 连续 %d 拍残影判定，按真实出庙处理 -> 恢复大世界追踪 (%.1f, %.1f, %.1f)",
+							shrineBogusMax, cur[0], cur[1], cur[2])
+						logTick(lockedAddr, cur, 0, false, verified, "player")
+						onTick(cur, 0, false, verified, "player")
+						prev = cur
+						hasPrev = true
+						continue
+					}
+					lockedAddr = 0
+					usingStaticChain = false
+					hasPrev = false
+					cands = nil
+					oscCount = 0
+					onTick(shrineEntrance, 0, false, true, "shrine")
+					continue
+				case shrineExitOK:
+					// 出庙：回到大门入口，或传送到其他地标
 					shrineMode = false
-					logEvent("  [shrine] 离开神庙试炼场 -> 恢复大世界追踪 (%.1f, %.1f, %.1f)", cur[0], cur[1], cur[2])
+					shrineBogus = 0
+					logEvent("  [shrine] 离开神庙试炼场 %s -> 恢复大世界追踪 (%.1f, %.1f, %.1f)",
+						why, cur[0], cur[1], cur[2])
 					logTick(lockedAddr, cur, 0, false, verified, "player")
 					onTick(cur, 0, false, verified, "player")
 					prev = cur
