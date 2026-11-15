@@ -97,7 +97,9 @@ func publishState(ok bool, gx, gy, gz float32, verified bool, copies int, source
 		state.gx, state.gy, state.gz = gx, gy, gz
 		// 与老路 watch.go 同口径：hud 序 → 地图像素 (Y北, X东)；层判定用 hud 序
 		state.mx, state.my = -gy, gx
-		state.layer = layerOf(gx, gy, gz)
+		// 用上一帧层级做滞回：天空层的进出边界不共用同一组阈值，
+		// 否则在 400m 与空岛顶附近来回穿越会反复自动切层。
+		state.layer = layerOfFrom(gx, gy, gz, state.layer)
 		state.age = float64(time.Now().UnixNano()) / 1e9
 		state.verified = verified
 		state.copies = copies

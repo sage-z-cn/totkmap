@@ -35,6 +35,7 @@ type posState struct {
 	ok         bool
 	gx, gy, gz float32
 	mx, my     float32
+	layer      int // 上一次判定的数据层（18/19/20），供滞回使用
 	copies     int
 	source     string
 	updated    time.Time
@@ -68,6 +69,9 @@ func (s *posState) publish(g [3]float32, heading float32, hasHeading bool, verif
 	s.ok = true
 	s.gx, s.gy, s.gz = g[0], g[1], g[2]
 	s.mx, s.my = -g[1], g[0] // 与 totknavi tracker.go 同口径
+	// 用上一帧层级做滞回：天空层的进出边界不共用同一组阈值，
+	// 否则在 400m 与空岛顶附近来回穿越会反复自动切层。
+	s.layer = layerOfFrom(g[0], g[1], g[2], s.layer)
 	s.heading = heading
 	s.hasHeading = hasHeading
 	s.verified = verified
@@ -225,9 +229,10 @@ func handlePosPC(w http.ResponseWriter, r *http.Request) {
 		heading = s.heading
 	}
 	// 分层判定（18 地底 / 19 地表 / 20 天空）：四级漏斗地形高度图 + 天空多边形 + 3D点云
+	// layer 已在 publish 时算好（含滞回），这里直接取，不再重算。
 	var layerVal any
 	if s.ok {
-		layerVal = layerOf(s.gx, s.gy, s.gz)
+		layerVal = s.layer
 	}
 	payload := map[string]any{
 		"ok":       s.ok,

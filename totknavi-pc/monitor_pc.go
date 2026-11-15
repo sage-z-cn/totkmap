@@ -49,6 +49,7 @@ func statusLoop(p Platform) {
 		ageSec := time.Since(s.updated).Seconds()
 		locks := s.locks
 		rescans := s.rescans
+		layerStored := s.layer
 		s.mu.RUnlock()
 
 		if !ok {
@@ -57,7 +58,7 @@ func statusLoop(p Platform) {
 
 		layer := 18
 		if ok {
-			layer = layerOf(gx, gy, gz)
+			layer = layerStored
 		}
 		obj := map[string]any{
 			"time":     time.Now().Format(time.RFC3339),

@@ -267,8 +267,60 @@ func inSkyPoly(x, y float64) bool {
 	return false
 }
 
+// groundLocalMax 取 100m 栅格内 3x3 邻域的地表最高值。
+// 单点采样在山地误差极大（格鲁德雪山实测点采样 191m、邻域真实 686m），
+// 高空判定必须用邻域最大值，否则会把雪山误判成天空。
+func groundLocalMax(wx, wz float32) int16 {
+	if !heightmapLoaded {
+		return hmNoData
+	}
+
+	col := int((wx - hmX0) / 100.0)
+	row := int((wz - hmZ0) / 100.0)
+
+	mx := int16(hmNoData)
+
+	for dr := -1; dr <= 1; dr++ {
+		for dc := -1; dc <= 1; dc++ {
+			rr, cc := row+dr, col+dc
+			if rr < 0 || rr >= 100 || cc < 0 || cc >= 120 {
+				continue
+			}
+			if v := heightmapDataG[rr*120+cc]; v != hmNoData && v > mx {
+				mx = v
+			}
+		}
+	}
+
+	return mx
+}
+
 // layerOf 玩家位置 (gx=X东, gy=Y北, gz=真实高度) → 数据层 (18地上 / 19地底 / 20天空)。
+// 无历史状态的单帧判定；需要天空层滞回时用 layerOfFrom。
 func layerOf(gx, gy, gz float32) int {
+	return layerOfFrom(gx, gy, gz, 0)
+}
+
+// 天空判定常量。阈值集中在此，便于调参与单测。
+const (
+	// skyBaseH 天空交叠区下界：低于此高度一律按地表/地底判定。
+	skyBaseH = 400.0
+	// skyExitSlack 天空层滞回带：已在天空时把天空下界与空岛底线下移这么多米，
+	// 使「进入天空」与「退出天空」不共用同一组阈值，消除边界抖动。
+	skyExitSlack = 150.0
+	// skyGroundNear 离地表地形 <= 此距离视为站在山上（雪山/高原顶峰），归地上。
+	skyGroundNear = 120.0
+	// skyMarkerNear 身边此半径内有天空标点（神庙/鸟望台），直接判天空。
+	skyMarkerNear = 200.0
+	// skyIslandDrop 空岛格内跌破岛底 sMin 以下这么多米，才算离开空岛（正在下坠）。
+	skyIslandDrop = 100.0
+	// skyGapClear 空岛间隙（200m 栅格无空岛数据）时，离地高度超过此值仍判天空。
+	skyGapClear = 400.0
+)
+
+// layerOfFrom 带上一帧层级的判层入口（tracker 用它维持天空层滞回）。
+// prevLayer 只影响天空层的进出边界，其余层级判定与 layerOf 完全一致。
+func layerOfFrom(gx, gy, gz float32, prevLayer int) int {
 	loadSkyData()
 
 	wx := gx  // 游戏世界 X (东为正)
@@ -277,24 +329,36 @@ func layerOf(gx, gy, gz float32) int {
 
 	gVal, uVal, sMin, sMax, hasHM := sampleHeightmap(wx, wz)
 
-	// 1. 天空交叠区 (h >= 400.0)
-	if h >= 400.0 {
+	slack := float32(0)
+	if prevLayer == 20 {
+		slack = skyExitSlack
+	}
+
+	// 1. 天空交叠区 (h >= 400，已在天空时门槛下移到 400 - skyExitSlack)
+	if h >= skyBaseH-slack {
 		// ① 贴地检查：离真实地表地形 <= 120m（如雪山顶峰），必定归地上 18
-		if hasHM && gVal != hmNoData && (h-float32(gVal) <= 120.0) {
+		if hasHM && gVal != hmNoData && (h-float32(gVal) <= skyGroundNear) {
 			return 18
 		}
 		// ② 身边 200m 内有 3D 天空标点（神庙/鸟望台等），绝对是天空 20
 		bestLayer, bestDist := nearestMarker3D(wx, wz, h)
-		if bestDist <= 200.0 && bestLayer == 20 {
+		if bestDist <= skyMarkerNear && bestLayer == 20 {
 			return 20
 		}
-		// ③ 命中空岛立体栅格区间：从岛底 sMin-100m 到 岛顶 sMax+200m
+		// ③ 命中空岛立体栅格：只要没跌破岛底 skyIslandDrop，一律留天空。
+		// 原先还有「高过岛顶 sMax+200 就判地上」的上限，导致换载具继续爬升约
+		// 200m 后自动切回地上；空岛上方、跨岛飞行、高空悬停都属天空，不设上限。
 		if hasHM && sMin != hmNoData && sMax != hmNoData {
-			// 只有跌破空岛底部 100m 以下（正在往地表坠落寻找目标），才切地上 18
-			if h < float32(sMin)-100.0 {
-				return 18
+			if h >= float32(sMin)-skyIslandDrop-slack {
+				return 20
 			}
-			if h <= float32(sMax)+200.0 {
+			// 跌破空岛底部：正在往地表坠落寻找目标，归地上 18
+			return 18
+		}
+		// ④ 空岛间隙（该 200m 栅格无空岛数据）：已在天上且离地足够高，
+		// 说明是在空岛之间飞行而非站在地面，保持天空；否则按地上处理。
+		if prevLayer == 20 {
+			if gl := groundLocalMax(wx, wz); gl != hmNoData && (h-float32(gl)) > skyGapClear-slack {
 				return 20
 			}
 		}
