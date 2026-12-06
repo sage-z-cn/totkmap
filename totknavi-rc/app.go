@@ -219,6 +219,39 @@ func (a *App) StopCore() string {
 	return "stopped"
 }
 
+// startLocateOnCore 通知核心开始定位（游戏 watcher 自动拉起核心后调用）。
+//
+// 核心不带 --autostart 启动时只跑 HTTP 与存档解析，定位模块是关的；
+// 只拉起进程不开启定位，界面会一直停在「还没开始」，用户还得再点一次。
+// 这里直接走 /control，和界面点「开始导航」是同一条路径。
+func (a *App) startLocateOnCore() {
+	// 核心刚 Start，端口可能还没 listen；重试到就绪为止。
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if port := probeCorePort(); port != 0 {
+			body := strings.NewReader(`{"target":"locate","action":"start"}`)
+			req, err := http.NewRequest(http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/control", port), body)
+			if err != nil {
+				return
+			}
+			req.Header.Set("Content-Type", "application/json")
+			client := &http.Client{Timeout: 3 * time.Second}
+			resp, err := client.Do(req)
+			if err == nil {
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					a.guiLog("已通知核心开始定位")
+					return
+				}
+			}
+			a.guiLog("通知核心开始定位失败：%v", err)
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	a.guiLog("通知核心开始定位超时：核心端口未就绪")
+}
+
 // stopCoreLocked 结束核心子进程（调用方必须已持有 a.mu）。
 func (a *App) stopCoreLocked() {
 	if a.cmd != nil && a.cmd.Process != nil {

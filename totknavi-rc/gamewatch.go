@@ -312,6 +312,10 @@ func (a *App) onGameFound(pid uint32, name string) {
 		a.mu.Lock()
 		a.coreGamePid = pid
 		a.mu.Unlock()
+		// 只拉起核心不够：核心默认不带 --autostart，定位模块是关的。
+		// 不补这一步，用户点「开始游戏」后界面会一直停在「还没开始」，
+		// 还得自己再点一次「开始导航」。
+		go a.startLocateOnCore()
 		return
 	}
 
@@ -327,6 +331,7 @@ func (a *App) onGameFound(pid uint32, name string) {
 		a.mu.Lock()
 		a.coreGamePid = pid
 		a.mu.Unlock()
+		go a.startLocateOnCore()
 		return
 	}
 }
