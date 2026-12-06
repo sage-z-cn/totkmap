@@ -344,7 +344,7 @@ export async function syncSaveOnly() {
 // pid = 指定进程；platform = 指定平台（"auto" 恢复自动）。
 export async function startLocate(targetPid, platform) {
   if (!(await startCore())) return false
-  // 用户主动点定位 → 武装一次性自动开网页（锁定成功后开一次，之后本会话不再开）
+  // 用户主动点定位 → 武装一次性自动切地图（锁定成功后切一次，之后本会话不再切）
   if (!mapAutoOpened) mapArmed = true
   const body = { target: 'locate', action: 'start' }
   if (targetPid) body.pid = targetPid

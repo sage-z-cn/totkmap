@@ -12,6 +12,13 @@ const def = computed(() => stateDef(core.phase.value, fam.value))
 const steps = computed(() => (EDITION[fam.value] || EDITION.emu).steps)
 const running = computed(() => core.phase.value !== 'idle')
 
+// 空闲态的按钮要区分「游戏没开」和「游戏已开」：
+// 前者点了拉起游戏，后者点了直接开始导航（游戏都开好了，再让用户点两次没道理）。
+const orbBtn = computed(() => {
+  if (running.value) return def.value.btn
+  return core.gameRunning.value ? '开始导航' : '开始游戏'
+})
+
 // ---- 引导文案：多条轮播 4.2s，单条静态（照原型 renderGuide）----
 const guideText = ref('')
 let guideTimer = null
@@ -118,9 +125,22 @@ const mapDotClass = computed(() => mapOn.value ? 'ok' : '')
 const toggling = ref(false)
 async function toggleNav() {
   if (toggling.value) return
-  // 空闲态这个圆钮是「开始游戏」：点了就拉起游戏本体，不启动定位。
-  // 定位由游戏启动后的 watcher 自动接手（设置里「启动时自动定位」控制）。
-  if (!running.value) { await onLaunchGame(); return }
+  // 空闲态这个圆钮是「开始游戏」：
+  //   - 游戏没起来 → 拉起游戏本体，定位交给 watcher 自动接手；
+  //   - 游戏已在跑 → 直接开始导航，不再重复拉起（LaunchedGame 会返回 already）。
+  if (!running.value) {
+    if (core.gameRunning.value) {
+      toggling.value = true
+      try {
+        await core.startLocate()
+      } finally {
+        toggling.value = false
+      }
+      return
+    }
+    await onLaunchGame()
+    return
+  }
   toggling.value = true
   try {
     await core.stopLocate()
@@ -218,12 +238,12 @@ async function closeOv() {
       <div class="orbwrap">
         <RingButton :count="steps.length" :done="def.done" :cur="def.cur" :tone="def.tone" />
         <button class="orb" :class="{ running }" :data-icon="running ? 'stop' : 'play'" @click="toggleNav"
-                :title="running ? '停止导航' : (core.gameRunning.value ? '游戏已在运行' : '启动游戏并开始定位')">
+                :title="running ? '停止导航' : (core.gameRunning.value ? '游戏已在运行，直接开始导航' : '启动游戏并开始定位')">
           <span class="orb-ico">
             <svg data-ic="play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z" /></svg>
             <svg data-ic="stop" viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2" /></svg>
           </span>
-          <span class="orb-txt">{{ def.btn }}</span>
+          <span class="orb-txt">{{ orbBtn }}</span>
         </button>
       </div>
 

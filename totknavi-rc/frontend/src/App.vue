@@ -158,6 +158,9 @@ onMounted(async () => {
   }
   pollTimer = setInterval(core.refresh, 600)
   progTimer = setInterval(() => {
+    // 游戏可能在 GUI 之外被启动/关闭（双击 exe、Steam、模拟器托盘），
+    // 不轮询的话「开始游戏」按钮永远以为游戏没起来，会去重复拉起。
+    core.refreshGameStatus()
     if (core.overlay.open) core.refreshOverlayStatus()
     if (opts.value.autoSave === false) return
     core.refreshProgress()
