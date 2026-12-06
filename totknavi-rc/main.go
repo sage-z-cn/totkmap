@@ -42,13 +42,18 @@ func main() {
 		}
 	}
 
+	// 默认窗口尺寸按主屏工作区比例算（见 windowsize.go），不写死像素：
+	// 1366×768 的笔记本与 2560×1440 的台式屏都能得到合适的初始大小。
+	defW, defH := defaultWindowSize()
+	minW, minH := minWindowSize()
+
 	err := wails.Run(&options.App{
 		Title:     "TOTKnavi",
-		Width:     520,
-		Height:    375,
-		// 默认尺寸即最小尺寸：可拖动放大，但不能再缩小（缩小会破坏排版）。
-		MinWidth:  520,
-		MinHeight: 375,
+		Width:     defW,
+		Height:    defH,
+		// 最小尺寸 = 默认尺寸的 72%：允许缩小，但缩到排版散架之前就停住。
+		MinWidth:  minW,
+		MinHeight: minH,
 		Frameless: true, // 无边框：界面自绘标题栏
 		AssetServer: &assetserver.Options{
 			Assets: assets,

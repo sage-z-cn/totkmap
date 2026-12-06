@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,30 @@ const appVersion = "v4.0.0-rc3"
 
 // App Wails 外壳：只做三件事——拉起/停止 core、把 core 日志转给界面、报版本。
 // 定位与存档的开关全部走 core 的 /control，外壳不掺和业务。
+// Config GUI 持久化配置（xnavi-gui-config.json）。
+//
+// 与 core 的 --emu 参数、游戏进程 watcher、窗口联动共享同一份文件。
+type Config struct {
+	// Emu 目标平台："auto"（默认）/ "ryujinx" / "eden" / "pc"。
+	Emu string `json:"emu,omitempty"`
+	// AutoStartOnGame 检测到游戏启动时自动拉起核心（默认 true）。
+	AutoStartOnGame *bool `json:"autoStartOnGame,omitempty"`
+	// GameExe PC 重编译版游戏本体路径；为空时按常见目录自动探测。
+	GameExe string `json:"gameExe,omitempty"`
+	// AutoMoveToSecondary 定位成功后把窗口移到游戏所在屏之外的屏幕并最大化（默认 true）。
+	AutoMoveToSecondary *bool `json:"autoMoveToSecondary,omitempty"`
+	// AutoMoveTarget 目标显示器设备名（如 `\\.\DISPLAY2`）；空或 auto 时自动选择。
+	AutoMoveTarget string `json:"autoMoveTarget,omitempty"`
+
+	// 以下字段 v4 界面不再使用，但旧版（v3.x）配置文件里有；保留是为了
+	// 读入后原样写回，不把用户已有的设置清掉。
+	SaveDirRyujinx  string `json:"saveDirRyujinx,omitempty"`
+	SaveDirEden     string `json:"saveDirEden,omitempty"`
+	TLS             bool   `json:"tls,omitempty"`
+	AutoOpenMap     *bool  `json:"autoOpenMap,omitempty"`
+	AutoSwitchToMap *bool  `json:"autoSwitchToMap,omitempty"`
+}
+
 type App struct {
 	mu      sync.Mutex
 	ctx     context.Context
@@ -29,6 +54,26 @@ type App struct {
 	logPath string
 	logOff  int64
 	overlay *overlayManager
+	cfg     *Config
+
+	// GUI 自带网页地图托管（mapserver.go）：核心未启动时也能看地图
+	// 注意：目录路径用 localMapRoot 字段，不能叫 mapRoot —— 与 updater.go 的 mapRoot() 方法重名。
+	mapSrv      *http.Server
+	localRoot   string
+	localMapURL string
+
+	// 游戏进程 watcher 状态（全部由 mu 保护，见 gamewatch.go）
+	gamePid     uint32 // 当前识别到的游戏进程 PID（0 = 未运行）
+	gameName    string // 游戏进程名（原样，未转小写）
+	gameRunning bool   // 游戏是否在运行（去抖后）
+	userStopped bool   // 用户手动停止过核心 → 本局不再自动启动
+	coreGamePid uint32 // 核心当前服务的游戏 PID（用于识别游戏重启）
+
+	// 定位后自动移屏的还原快照（window_layout.go）
+	windowSaved    bool
+	savedPlacement wlWindowPlacement
+	// moveTargetName 移屏目标显示器的设备名。不存 HMONITOR：显示器模式切换/换线后句柄会失效。
+	moveTargetName string
 }
 
 func NewApp() *App {
@@ -50,8 +95,14 @@ func NewApp() *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	a.mu.Lock()
+	a.cfg = a.loadConfig()
+	a.mu.Unlock()
 	applyPendingExe(a) // 上次更新把 totknavi.exe 换掉了，这里清残留
 	a.rotateCoreLog()  // GUI 启动即归档上次日志
+	a.startLocalMapServer() // GUI 自带地图托管：核心未启动也能看地图
+	go a.watchGame(ctx)     // 游戏进程 watcher：自动启动/停止核心 + 移屏还原
+	go a.ensureWindowVisible()
 	go a.SyncCloudProfiles() // 静默同步云端 PC L1 配置单（失败不打扰）
 }
 
@@ -59,6 +110,7 @@ func (a *App) onShutdown(ctx context.Context) {
 	if a.overlay != nil {
 		a.overlay.Shutdown()
 	}
+	a.stopLocalMapServer()
 	a.StopCore()
 }
 
@@ -94,17 +146,49 @@ func (a *App) StartCore() string {
 	if a.cmd != nil && a.cmd.Process != nil {
 		return "already running"
 	}
+	// 用户主动点开始 → 清除「本局已手动停止」，之后游戏重启仍会自动拉起。
+	a.userStopped = false
+	if err := a.startCoreLocked(); err != nil {
+		return err.Error()
+	}
+	return "started"
+}
+
+// startCoreInternal 按当前配置拉起核心（供游戏 watcher 自动启动用，错误直接返回）。
+func (a *App) startCoreInternal() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.cmd != nil && a.cmd.Process != nil {
+		return nil
+	}
+	return a.startCoreLocked()
+}
+
+// startCoreLocked 实际启动核心子进程（调用方必须已持有 a.mu）。
+// 先结束系统里本 GUI 不认识的孤儿核心，避免它继续占着 8766 端口。
+func (a *App) startCoreLocked() error {
 	exe := a.corePath()
 	if _, err := os.Stat(exe); err != nil {
-		return "找不到核心程序 totknavi-core.exe（应与本程序同目录）"
+		return fmt.Errorf("找不到核心程序 totknavi-core.exe（应与本程序同目录）")
 	}
+	killOrphanCore()
 	// 日志按会话轮转：每次启动 core 前归档上次日志，最多保留 7 份，本次日志干净。
 	a.rotateCoreLog()
 	f, err := os.OpenFile(a.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
-		return "无法写日志: " + err.Error()
+		return fmt.Errorf("无法写日志: %v", err)
 	}
-	cmd := exec.Command(exe, "--no-open")
+	args := []string{"--no-open"}
+	if a.cfg != nil {
+		// 核心的钥匙 id 是 totkpc；界面/配置里允许写成 pc，这里统一映射。
+		if emu := strings.TrimSpace(a.cfg.Emu); emu != "" && emu != "auto" {
+			if emu == "pc" {
+				emu = "totkpc"
+			}
+			args = append(args, "--emu="+emu)
+		}
+	}
+	cmd := exec.Command(exe, args...)
 	cmd.Dir = a.workDir
 	// 隐藏控制台窗口，避免弹黑框；输出走上面的日志文件。
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
@@ -112,7 +196,7 @@ func (a *App) StartCore() string {
 	cmd.Stderr = f
 	if err := cmd.Start(); err != nil {
 		f.Close()
-		return "启动失败: " + err.Error()
+		return fmt.Errorf("启动失败: %v", err)
 	}
 	a.cmd = cmd
 	go func() {
@@ -124,18 +208,66 @@ func (a *App) StartCore() string {
 		}
 		a.mu.Unlock()
 	}()
-	return "started"
+	return nil
 }
 
 // StopCore 仅用于退出程序时收尾；日常"停止导航"必须走 /control，不能杀进程。
 func (a *App) StopCore() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.stopCoreLocked()
+	return "stopped"
+}
+
+// stopCoreLocked 结束核心子进程（调用方必须已持有 a.mu）。
+func (a *App) stopCoreLocked() {
 	if a.cmd != nil && a.cmd.Process != nil {
 		_ = a.cmd.Process.Kill()
 		a.cmd = nil
 	}
-	return "stopped"
+}
+
+// configPath GUI 配置文件路径。
+func (a *App) configPath() string { return filepath.Join(a.workDir, "xnavi-gui-config.json") }
+
+// loadConfig 读配置文件并补齐默认值（缺失的布尔项按 true 处理）。
+func (a *App) loadConfig() *Config {
+	cfg := &Config{}
+	if buf, err := os.ReadFile(a.configPath()); err == nil {
+		_ = json.Unmarshal(buf, cfg)
+	}
+	if cfg.AutoStartOnGame == nil {
+		t := true
+		cfg.AutoStartOnGame = &t
+	}
+	if cfg.AutoMoveToSecondary == nil {
+		t := true
+		cfg.AutoMoveToSecondary = &t
+	}
+	return cfg
+}
+
+// SaveConfig 保存并替换内存中的配置。
+// 必须持有 a.mu：移屏/进程 watcher 都在锁内读 a.cfg，指针裸替换属于数据竞争。
+func (a *App) SaveConfig(c Config) string {
+	cfg := c
+	a.mu.Lock()
+	a.cfg = &cfg
+	a.mu.Unlock()
+	if buf, err := json.MarshalIndent(cfg, "", "  "); err == nil {
+		_ = os.WriteFile(a.configPath(), buf, 0644)
+	}
+	return "已保存"
+}
+
+// LoadConfig 读当前配置（首次调用时从磁盘加载）。
+func (a *App) LoadConfig() Config {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.cfg == nil {
+		a.cfg = a.loadConfig()
+	}
+	return *a.cfg
 }
 
 func (a *App) CoreRunning() bool {
@@ -220,18 +352,45 @@ func (a *App) RestartApp() string {
 // WorkDir 程序所在目录（连接页显示离线地图路径用）。
 func (a *App) WorkDir() string { return a.workDir }
 
-// SetZoom 按缩放档位等比调整窗口尺寸（基准 520×375）。
-// 前端 CSS zoom 已把内容等比放大，这里同步放大窗口，避免"大字挤在小窗里"。
+// SetZoom 按缩放档位等比调整窗口尺寸。
+// 基准取 defaultWindowSize()（与启动时的默认窗口一致），避免缩放档位把窗口
+// 拽回写死的旧尺寸；内容由前端 CSS zoom 等比放大，这里同步放大窗口避免挤。
+//
+// ★ 最小尺寸必须用 minWindowSize()*v，不能用默认尺寸*v：
+//   默认尺寸是按主屏比例算的（2560 屏上约 1587×1030），拿它当 min 会把窗口
+//   锁死在默认大小、再也缩不回去。minWindowSize() 是默认的 72%，缩放档位下同样保留这层余量。
 func (a *App) SetZoom(v float64) {
 	if v <= 0 || v > 3 || a.ctx == nil {
 		return
 	}
-	baseW, baseH := 520, 375
+	baseW, baseH := defaultWindowSize()
+	minW, minH := minWindowSize()
 	w, h := int(float64(baseW)*v), int(float64(baseH)*v)
-	// 每档的最小尺寸 = 该档默认尺寸：可放大，但不能缩回小档（否则排版被压坏）。
-	// 切回标准档时 min 也跟着降回 520×375。
-	runtime.WindowSetMinSize(a.ctx, w, h)
+	mw, mh := int(float64(minW)*v), int(float64(minH)*v)
+	runtime.WindowSetMinSize(a.ctx, mw, mh)
 	runtime.WindowSetSize(a.ctx, w, h)
+}
+
+// ToggleMaximise 切换最大化 / 还原，返回切换后的最大化状态。
+// 无边框窗口下前端拿不到可靠的窗口状态，统一由后端读取再回传，避免图标与实际状态不同步。
+func (a *App) ToggleMaximise() bool {
+	if a.ctx == nil {
+		return false
+	}
+	if runtime.WindowIsMaximised(a.ctx) {
+		runtime.WindowUnmaximise(a.ctx)
+	} else {
+		runtime.WindowMaximise(a.ctx)
+	}
+	return runtime.WindowIsMaximised(a.ctx)
+}
+
+// IsMaximised 供前端在窗口状态可能被外部改变时（移屏 / 还原 / 用户双击标题栏）重新对齐图标。
+func (a *App) IsMaximised() bool {
+	if a.ctx == nil {
+		return false
+	}
+	return runtime.WindowIsMaximised(a.ctx)
 }
 
 // OpenMap 用系统默认浏览器打开地图（与小地图浮窗共用「优先本地 / 在线」配置）。
@@ -373,3 +532,9 @@ func (a *App) PickDir(title string) string {
 	return dir
 }
 
+
+// pathExists 判断路径存在且不是目录（给启动游戏/地图目录探测复用）。
+func pathExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
+}
