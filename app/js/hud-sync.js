@@ -97,7 +97,8 @@
   }
 
   function pushToCore() {
-    var api = 'http://127.0.0.1:8766/hud/config';
+    var base = window.XNAVI_CORE_API || 'http://127.0.0.1:8766';
+    var api = base + '/hud/config';
     return fetch(api, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

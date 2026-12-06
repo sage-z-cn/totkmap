@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -68,7 +69,7 @@ func (a *App) startLocalMapServer() {
 		logToFile(a, fmt.Sprintf("内置地图托管失败：%v", err))
 		return
 	}
-	srv := &http.Server{Handler: http.FileServer(http.Dir(root))}
+	srv := &http.Server{Handler: a.mapHandler(root)}
 	url := fmt.Sprintf("http://127.0.0.1:%d", ln.Addr().(*net.TCPAddr).Port)
 
 	a.mu.Lock()
@@ -79,6 +80,73 @@ func (a *App) startLocalMapServer() {
 
 	go srv.Serve(ln)
 	logToFile(a, fmt.Sprintf("内置地图已托管：%s -> %s", url, root))
+}
+
+// mapHandler 托管 app/ 静态文件，并给页面提供核心地址。
+//
+// ★ 为什么需要：网页地图的 /pos、/progress、/target 等接口都连定位核心，
+// 而 core 端口是动态的（8766 起，被占用就顺延）。页面里原本写死 8766，
+// 一旦 8766 被别的程序占走（例如同时开着的旧版 navi），core 落到 8768，
+// 页面仍然去问 8766 → 拿不到坐标 → 红点永远停在初始位置、不跟随。
+//
+// 两条通路：
+//   - index.html 加载时注入 window.XNAVI_CORE_API（核心已在跑时立即可用）；
+//   - GET /__coreapi 返回当前核心地址（页面轮询，覆盖"核心比页面晚起来"的情况）。
+func (a *App) mapHandler(root string) http.Handler {
+	files := http.FileServer(http.Dir(root))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if p == "/__coreapi" {
+			a.serveCoreAPI(w)
+			return
+		}
+		if p == "/" || p == "/index.html" {
+			a.serveIndexWithCoreAPI(w, root)
+			return
+		}
+		files.ServeHTTP(w, r)
+	})
+}
+
+// serveCoreAPI 返回当前核心地址（JSON），页面据此切换 /pos 等请求的目标端口。
+func (a *App) serveCoreAPI(w http.ResponseWriter) {
+	api := ""
+	if port := a.corePortOrZero(); port != 0 {
+		api = fmt.Sprintf("http://127.0.0.1:%d", port)
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = fmt.Fprintf(w, `{"api":%q}`, api)
+}
+
+// serveIndexWithCoreAPI 输出 index.html，并在 </head> 前插入核心地址。
+func (a *App) serveIndexWithCoreAPI(w http.ResponseWriter, root string) {
+	b, err := os.ReadFile(filepath.Join(root, "index.html"))
+	if err != nil {
+		http.NotFound(w, nil)
+		return
+	}
+	api := ""
+	if port := a.corePortOrZero(); port != 0 {
+		api = fmt.Sprintf("http://127.0.0.1:%d", port)
+	}
+	// 端口未知时注入空串：页面据此回退到自身探测，而不是硬连一个可能错的端口。
+	script := fmt.Sprintf("<script>window.XNAVI_CORE_API=%q;</script>", api)
+	html := strings.Replace(string(b), "</head>", script+"\n</head>", 1)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write([]byte(html))
+}
+
+// corePortOrZero 当前核心监听端口（未启动返回 0）。
+func (a *App) corePortOrZero() int {
+	a.mu.Lock()
+	on := a.cmd != nil && a.cmd.Process != nil
+	a.mu.Unlock()
+	if !on {
+		return 0
+	}
+	return probeCorePort()
 }
 
 // stopLocalMapServer 随 GUI 退出关闭内置地图托管。

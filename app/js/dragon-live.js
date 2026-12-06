@@ -28,7 +28,9 @@
   var API = (function () {
     var qs = new URLSearchParams(location.search);
     if (qs.get('dragonApi')) return 'http://127.0.0.1:' + qs.get('dragonApi');
-    // 页面由定位服务托管时同源；否则默认 8766。
+    // 宿主注入的真实核心地址优先：核心端口会被占用顺延，写死 8766 会连错。
+    if (window.XNAVI_CORE_API) return window.XNAVI_CORE_API;
+    // 页面由定位服务自己托管时同源；否则默认 8766。
     if (location.port === '8766' || location.port === '8777') return location.origin;
     return 'http://127.0.0.1:8766';
   })();

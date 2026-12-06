@@ -54,9 +54,30 @@
    *   回归最初逻辑：只有 /botw/ 镜像页走同源，其余一律 127.0.0.1:8766。
    * ★ V2.4.1：放开 protocol 限制（去掉了 === 'http:'）—— /botw/ 前缀只有 totknavi 静态托管会挂
    *   （在线站部署在根路径，不会命中），https 隧道（cloudflared）同样由 totknavi 托管 /botw/，
-   *   必须同源，否则隧道页定位连到 127.0.0.1 失效。 */
-  var LIVE_API = (location.pathname.indexOf('/botw/') === 0)
-    ? location.origin : 'http://127.0.0.1:8766';
+   *   必须同源，否则隧道页定位连到 127.0.0.1 失效。
+   * ★ 端口动态化：核心端口从 8766 起、被占用就顺延（8767/8768…）。写死 8766 时，
+   *   只要 8766 被别的程序占走，页面就会连到一个不提供 /pos 的端口，红点永远不动。
+   *   优先读宿主注入的 window.XNAVI_CORE_API；没有注入时再按旧规则回退。 */
+  function detectApi() {
+    if (window.XNAVI_CORE_API) return window.XNAVI_CORE_API;
+    if (location.pathname.indexOf('/botw/') === 0) return location.origin;
+    return 'http://127.0.0.1:8766';
+  }
+  var LIVE_API = detectApi();
+  /* 端口发现：核心端口是动态的（8766 起，被占用就顺延）。
+   * 宿主（GUI 静态托管）在 /__coreapi 暴露当前真实地址；
+   * 核心比页面晚起来时注入值是空的，所以这里持续轮询，变了就切过去，
+   * 不需要刷新页面。探测失败保留当前值，不把已连上的地址清掉。 */
+  (function pollCoreAPI() {
+    if (location.pathname.indexOf('/botw/') === 0) return; // 镜像页始终同源
+    fetch('/__coreapi?t=' + Date.now(), { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) {
+        if (j && j.api && j.api !== LIVE_API) LIVE_API = j.api;
+      })
+      .catch(function () { /* 不是 GUI 托管（在线站等），保持原值 */ })
+      .then(function () { setTimeout(pollCoreAPI, 2000); });
+  })();
   var LS_FOLLOW = 'totkmap.live.follow.v1';
   var LS_AUTOLAYER = 'totkmap.live.autolayer.v1';
   var LS_ARRIVE = 'totkmap.live.arrive.v1';
@@ -1391,6 +1412,8 @@
     };
     window.LIVENAV = {
       online: function () { return pos.online; },
+      /* 当前实际使用的核心地址（端口会被占用顺延，外部脚本据此请求 /progress 等） */
+      api: function () { return LIVE_API; },
       navigate: navigate,
       toggleNav: toggleNav,
       currentTarget: currentTarget,

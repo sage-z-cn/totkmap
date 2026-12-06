@@ -3802,7 +3802,8 @@
   try { urlGame = new URLSearchParams(location.search).get('game'); } catch (e) {}
   function syncProgressFromServer() {
     if (!window.LIVENAV || !window.LIVENAV.online()) return;
-    fetch('http://127.0.0.1:8766/progress?t=' + Date.now(), { cache: 'no-store' })
+    var api = (window.LIVENAV && window.LIVENAV.api && window.LIVENAV.api()) || 'http://127.0.0.1:8766';
+    fetch(api + '/progress?t=' + Date.now(), { cache: 'no-store' })
       .then(function (r) { return r.json(); })
       .then(function (res) {
         if (!res || !res.ok) return;
