@@ -86,6 +86,7 @@ func (t *totkpcTracker) Start(parentCtx context.Context) {
 			closeHandle(h)
 		}
 		pcCam.reset()
+		stopDragonTracker() // 管道退出时一并停掉龙追踪循环
 	}()
 
 	for {
@@ -110,6 +111,9 @@ func (t *totkpcTracker) Start(parentCtx context.Context) {
 			anchor = &pos
 		}
 
+		// 龙实时位置追踪：随定位管道一起起停，退出/重连时停掉旧循环。
+		startDragonTracker(plat, findAppDir(readMapDirConfig()), 0)
+
 		onTick := func(pos [3]float32, heading float32, hasHeading bool, verified bool, source string) {
 			if source == "disconnected" || source == "no-anchor" || (pos[0] == 0 && pos[1] == 0 && pos[2] == 0 && !verified) {
 				state.mu.Lock()
@@ -120,10 +124,11 @@ func (t *totkpcTracker) Start(parentCtx context.Context) {
 				return
 			}
 			gx, gy, gz := pos[0], pos[1], pos[2]
-			layer := layerOf(gx, gy, gz)
 			camAng, hasCam := pcCam.sample(plat.Handle(), plat.PID(), mainBase, pos)
 
 			state.mu.Lock()
+			// 用 layerOfFrom 带上一次层级，维持天空层滞回（与 publishState 同口径）。
+			layer := layerOfFrom(gx, gy, gz, state.layer)
 			state.ok = true
 			state.gx, state.gy, state.gz = gx, gy, gz
 			state.mx, state.my = -gy, gx

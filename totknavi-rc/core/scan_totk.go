@@ -213,7 +213,12 @@ type staticPtrChain struct {
 	structOffset uintptr
 }
 
-// 已知在主模块 .bss 段中恒定指向活跃林克实体的全局指针链（实机验证跨重启有效，覆盖 1.2.1 与 1.4.3 全系）
+// 已知在主模块 .bss 段中恒定指向活跃林克实体的全局指针链（实机验证跨重启有效，覆盖 1.2.1 与 1.4.3 全系）。
+//
+// 分三组，运行时逐个校验坐标合法性，越界/读空/坐标非法会自动跳过：
+//   - 1.2.1 组
+//   - 1.4.3 组（主模块 0x472b000 镜像）
+//   - Recomp 0.3.13 + 游戏 1.4.3 实机组（主模块 0x3adf000，57.5MB）
 var knownStaticChains = []staticPtrChain{
 	// 1.2.1
 	{0x4726008, 0x10},
@@ -225,6 +230,12 @@ var knownStaticChains = []staticPtrChain{
 	{0x3A4CF60, 0x98},
 	{0x3A4E6E0, 0x50},
 	{0x3A4EC80, 0x118},
+	// Recomp 0.3.13 / 主模块 0x3adf000：玩家对象基址 0x3ADA4E0/0x3ADA4E8，坐标 +0x534
+	{0x3ADA4E0, 0x534},
+	{0x3ADA4E8, 0x534},
+	// 同一坐标的其他引用路径（多副本兜底）
+	{0x3AD9918, 0x3E4},
+	{0x3AD9738, 0x454},
 }
 
 // ptkReadStaticChain PC 重编译版主路径：通过主模块固定基址 0x7000000000 处的静态指针表

@@ -97,19 +97,18 @@ func readMapDirConfig() string {
 	return strings.TrimSpace(string(raw))
 }
 
-// resolveBotwFS 惰性解析离线地图目录（优先 map_dir.txt 热切换，未设时回退 app/ 等候选）。
-func resolveBotwFS() http.Handler {
-	botwFSMu.Lock()
-	defer botwFSMu.Unlock()
-
+// appDirCandidates 返回离线地图目录候选（含 map_dir.txt 自定义、exe 同级、工作目录、开发期兜底）。
+func appDirCandidates(custom string) []string {
 	roots := []string{}
-	if custom := readMapDirConfig(); custom != "" {
+	if custom = strings.TrimSpace(custom); custom != "" {
 		roots = append(roots, custom)
 	}
 	if exe, err := os.Executable(); err == nil {
 		roots = append(roots,
 			filepath.Join(filepath.Dir(exe), "app"),
 			filepath.Join(filepath.Dir(exe), "..", "app"),
+			filepath.Join(filepath.Dir(exe), "..", "..", "app"),
+			filepath.Join(filepath.Dir(exe), "..", "..", "..", "app"),
 		)
 	}
 	if wd, err := os.Getwd(); err == nil {
@@ -120,7 +119,28 @@ func resolveBotwFS() http.Handler {
 		`..\TOTKmap\app`,
 		`..\..\TOTKmap\app`,
 	)
-	for _, r := range roots {
+	return roots
+}
+
+// findAppDir 智能多级探测包含 index.html 的网页目录；找不到返回空串。
+func findAppDir(custom string) string {
+	for _, cand := range appDirCandidates(custom) {
+		if fi, err := os.Stat(filepath.Join(cand, "index.html")); err == nil && !fi.IsDir() {
+			if abs, err := filepath.Abs(cand); err == nil {
+				return abs
+			}
+			return cand
+		}
+	}
+	return ""
+}
+
+// resolveBotwFS 惰性解析离线地图目录（优先 map_dir.txt 热切换，未设时回退 app/ 等候选）。
+func resolveBotwFS() http.Handler {
+	botwFSMu.Lock()
+	defer botwFSMu.Unlock()
+
+	for _, r := range appDirCandidates(readMapDirConfig()) {
 		fi, e := os.Stat(r)
 		if e == nil && fi.IsDir() {
 			if _, idxErr := os.Stat(filepath.Join(r, "index.html")); idxErr == nil {
@@ -241,6 +261,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			writeJSON(w, map[string]any{"ok": false})
 		}
+	case "/dragons":
+		handleDragons(w, r)
+	case "/dragons/rescan":
+		handleDragonsRescan(w, r)
 	default:
 		writeJSON(w, map[string]any{"ok": false, "error": "unknown endpoint"})
 	}
