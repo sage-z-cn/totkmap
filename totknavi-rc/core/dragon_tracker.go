@@ -12,7 +12,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -363,11 +362,14 @@ func (t *dragonTracker) layerOf(i int, gz float64) int {
 }
 
 // handleDragonsPC GET /dragons — 四条龙的当前坐标。
+//
+// 必须走 writeJSON：地图页由 GUI 在另一个端口托管（127.0.0.1:8767 起），
+// 与核心端口跨源，裸 Encode 不带 Access-Control-Allow-Origin 会被浏览器拦掉，
+// 前端只能拿到空列表，四条龙永远显示「未获取」。
 func handleDragons(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	t := dragonTrk
 	if t == nil {
-		json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "dragon tracker not started"})
+		writeJSON(w, map[string]any{"ok": false, "error": "dragon tracker not started"})
 		return
 	}
 	t.mu.RLock()
@@ -389,7 +391,7 @@ func handleDragons(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	t.mu.RUnlock()
-	json.NewEncoder(w).Encode(map[string]any{"ok": true, "ts": time.Now().UnixMilli(), "items": items})
+	writeJSON(w, map[string]any{"ok": true, "ts": time.Now().UnixMilli(), "items": items})
 }
 
 // handleDragonsRescanPC POST/GET /dragons/rescan — 手动重扫（传送后地址变化时用）。
@@ -399,8 +401,7 @@ func handleDragonsRescan(w http.ResponseWriter, r *http.Request) {
 			go dragonTrk.scanOnce(p)
 		}
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	fmt.Fprint(w, `{"ok":true}`)
+	writeJSON(w, map[string]any{"ok": true})
 }
 
 // railAt 按弧长 s 在轨道上插值（超出长度自动取模，闭合轨道）。
