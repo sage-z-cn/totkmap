@@ -85,8 +85,10 @@ export async function refreshSaveInfo() {
 }
 
 let versionLocked = false
-let mapAutoOpened = false  // 本会话是否已自动开过网页（只开一次）
-let mapArmed = false       // 用户主动点了定位，等待锁定后开网页
+let mapAutoOpened = false  // 本会话是否已自动切过地图（只切一次）
+let mapArmed = false       // 用户主动点了定位，等待锁定后切地图
+let lastDiscoverAt = 0     // 上一次自动探测 core 端口的时间（节流用）
+const AUTO_DISCOVER_GAP = 3000
 
 // lockVersion 由 App 用 Go 侧版本号锁定，避免被 core 的 /pos 覆盖（core 仍报旧的 v3.3.4）
 export function lockVersion(v) {
@@ -216,6 +218,10 @@ export async function launchGame() {
   try {
     const r = await w.go.main.App.LaunchGame()
     await refreshGameStatus()
+    // 点「开始游戏」= 用户主动发起这一局导航：武装一次性自动切地图。
+    // 游戏起来后 watcher 会自动拉起核心并开启定位，锁定成功时按这个标志切过去，
+    // 用户不需要再点一次「开始导航」。
+    if (r && r.ok && !mapAutoOpened) mapArmed = true
     return r || { ok: false, error: '启动失败' }
   } catch (e) { return { ok: false, error: String(e) } }
 }
@@ -240,9 +246,19 @@ export async function arrangeWindow() {
 }
 
 // ---- 轮询：一次拿齐 control + pos ----
-// core 没启动（api 为空）时直接返回——界面显示待命，探端口只在用户点定位时做。
+// 注意：core 可能是 GUI 侧自动拉起的（点「开始游戏」后 watcher 发现游戏、
+// 拉起核心并开启定位），这时前端从没调过 discover，api 一直是空。
+// 所以这里不能一见 api 为空就直接返回——要先探一次端口，否则界面永远停在
+// 「还没开始」，用户得自己再点一次「开始导航」。
 export async function refresh() {
-  if (!api.value) return
+  if (!api.value) {
+    // 自动拉起场景下 core 刚 Start，端口可能还没 listen；探不到就静默等下一轮。
+    // 每 600ms 轮询都全端口扫一遍太浪费，节流到 3 秒一次。
+    const now = Date.now()
+    if (now - lastDiscoverAt < AUTO_DISCOVER_GAP) return
+    lastDiscoverAt = now
+    if (!(await discover())) return
+  }
   try {
     const [c, p] = await Promise.all([jget('/control'), jget('/pos')])
     if (c && c.locate) {
