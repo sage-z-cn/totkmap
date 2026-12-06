@@ -33,6 +33,7 @@
   var group = null;
   var curLayer = 18;
   var ready = false;
+  var heads = [];
 
   /* ---------- 小工具 ---------- */
   function $(id) { return document.getElementById(id); }
@@ -144,12 +145,14 @@
         icon: icon,
         riseOnHover: true
       });
+      mk._dragonId = d.id;
       mk.bindTooltip(window.I18N ? (window.I18N.nameOf(d.name) || d.name) : d.name, {
         direction: 'top',
         offset: [0, -14],
         className: 'mk-label dlg-tip'
       });
       mk.addTo(g);
+      heads.push(mk);
     });
   }
 
@@ -184,6 +187,7 @@
   function render() {
     if (!map) return;
     if (group) { map.removeLayer(group); group = null; }
+    heads = [];
     if (!isOn()) return;
 
     var g = L.layerGroup();
@@ -195,33 +199,24 @@
       if (d.layer === 20) { if (!isSky) return; }
       else { if (isSky) return; }
 
-      var main, ghost;   /* main = 实线（本层域内），ghost = 虚线（另一层） */
+      /* 轨迹统一虚线：只画本层域内的段，另一层域不再以淡色叠画。
+         统一虚线后与实时龙图标（实心头像）区分明显，且不会再出现
+         「实线 + 虚影」两层轨迹互相干扰的观感。 */
+      var main;
       if (isSky) {
-        main = [{ segs: d.segments, dash: null, w: 4.2 }];
-        ghost = (d.extraRails || []).map(function (e) {
-          return { segs: e.segments, dash: e.railName.indexOf('Inter') >= 0 ? '7,6' : '2,8', w: 2.4 };
-        });
+        main = [{ segs: d.segments, dash: '8,7', w: 4.2 }];
       } else if (isDepth) {
-        main = (d.depthSegs || []).map(function (s) { return { segs: s, dash: null, w: 3.6 }; });
-        ghost = (d.groundSegs || []).map(function (s) { return { segs: s, dash: '8,7', w: 2.6 }; });
+        /* 地下层：只显示地下段虚线，隐藏地表段 */
+        main = (d.depthSegs || []).map(function (s) { return { segs: s, dash: '8,7', w: 3.6 }; });
       } else {
-        main = (d.groundSegs || []).map(function (s) { return { segs: s, dash: null, w: 3.8 }; });
-        ghost = (d.depthSegs || []).map(function (s) { return { segs: s, dash: '8,7', w: 2.6 }; });
+        /* 地上层：只显示地表段虚线，隐藏地下段 */
+        main = (d.groundSegs || []).map(function (s) { return { segs: s, dash: '8,7', w: 3.8 }; });
       }
 
-      /* 虚线（另一层域）先画，压在实线下面；用龙的本色但半透明以示"非本层" */
-      ghost.forEach(function (s) {
-        if (!s.segs || s.segs.length < 2) return;
-        drawLine(g, d, s.segs, {
-          dash: s.dash, weight: s.w, opacity: 0.42,
-          tip: d.name + ' · ' + (isDepth ? '地上段' : '地下段')
-        });
-      });
-
-      /* 实线（本层域内）+ 方向箭头 + 龙头像 */
+      /* 本层轨迹虚线 + 方向箭头 + 龙头像 */
       main.forEach(function (s) {
         if (!s.segs || s.segs.length < 2) return;
-        drawLine(g, d, s.segs, { dash: null, weight: s.w, opacity: 1 });
+        drawLine(g, d, s.segs, { dash: s.dash, weight: s.w, opacity: 1 });
         addArrows(g, d, s.segs, d.color);
         addDragonHead(g, d, s.segs);
       });
@@ -229,6 +224,7 @@
 
     g.addTo(map);
     group = g;
+    applyLiveIds();
   }
 
   /* ---------- 监听：分类选中状态 ---------- */
@@ -243,6 +239,15 @@
        切层导致的重置 → 没有任何点击，按 userOn 补勾。 */
   var userOn = false;
   var lastSig = '';
+  var lastLiveIds = {};
+
+  /* 实时龙图标接管静态头像：有实时位置的龙隐藏轨迹上的头像，避免同一只龙出现两个图标。 */
+  function applyLiveIds() {
+    heads.forEach(function (m) {
+      var el = m.getElement ? m.getElement() : null;
+      if (el) el.style.display = lastLiveIds[m._dragonId] ? 'none' : '';
+    });
+  }
 
   function signature() {
     return curLayer + '|' + (isOn() ? '1' : '0');
@@ -314,7 +319,11 @@
     window.DragonLayer = {
       render: render,
       isVisible: isOn,
-      items: ITEMS
+      items: ITEMS,
+      setLiveIds: function (ids) {
+        lastLiveIds = ids || {};
+        applyLiveIds();
+      }
     };
   }
 

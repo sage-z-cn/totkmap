@@ -56,7 +56,7 @@
 
   /* ---------- 样式注入 ---------- */
   var CSS = '' +
-    '.korok-camp-pin{cursor:pointer;transition:transform .15s ease;filter:drop-shadow(0 2px 4px rgba(0,0,0,.7));}' +
+    '.korok-camp-pin{cursor:pointer;transition:transform .15s ease;opacity:0.5;filter:drop-shadow(0 2px 4px rgba(0,0,0,.7));}' +
     '.korok-camp-pin:hover{transform:scale(1.25);z-index:999!important;}' +
     '.korok-camp-pin.done{opacity:0.45;filter:grayscale(60%);}' +
     '.korok-path-line{cursor:pointer;}';
@@ -108,13 +108,14 @@
       if (!pts || pts.length < 2) return;
 
       var lineColor = isDone ? '#27ae60' : '#F4D03F';
-      var opacity = isDone ? 0.6 : 0.95;
+      /* 运输呀哈哈虚线整体弱化：描边与主体统一 50% 透明 */
+      var opacity = 0.5;
 
       // 1. 深色半透明描边底层，保证不同底图上可读
       L.polyline(pts, {
         color: 'rgba(15,20,15,0.85)',
         weight: 5,
-        opacity: 0.65,
+        opacity: opacity,
         dashArray: '6, 8',
         lineCap: 'round',
         lineJoin: 'round',
