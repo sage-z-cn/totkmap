@@ -144,8 +144,17 @@ export function openUrl(url) {
   window.open(url, '_blank')
 }
 
-// resetMapAutoOpen 保留给外部显式复位（默认不用；整个会话只自动开一次网页）
+// resetMapAutoOpen 保留给外部显式复位（默认不用；整个会话只自动开一次地图）
 export function resetMapAutoOpen() { mapAutoOpened = false; mapArmed = false }
+
+// requestMapTab 请求界面切到「地图」Tab。
+//
+// 用 window 事件而不是 import App 的方法：useCore 是纯数据层，App.vue 才是
+// 视图所有者，反向依赖会让两者耦死。App 监听事件名后自行切 mode。
+export const MAP_TAB_EVENT = 'xnavi-goto-map'
+export function requestMapTab() {
+  try { window.dispatchEvent(new CustomEvent(MAP_TAB_EVENT)) } catch (e) { /* 忽略 */ }
+}
 
 // ---- 内嵌地图 Tab（GUI 自托管 app/，核心未启动也能浏览） ----
 // 地图源优先级：GUI 本地托管 > 核心 8766 的 /botw/ > 在线站点。
@@ -264,15 +273,17 @@ export async function refresh() {
       if (p.emuVer) emuVer.value = p.emuVer
       if (p.gameVer) gameVer.value = p.gameVer
       const nowVerified = !!p.verified
-      // 只有"用户主动点定位"武装过、且本会话还没开过，才在刚锁定时开一次网页
+      // 只有"用户主动点定位"武装过、且本会话还没开过，才在刚锁定时切一次地图
       if (mapArmed && !mapAutoOpened && nowVerified && !verified.value) {
         mapAutoOpened = true
         mapArmed = false
         let opts = {}
         try { opts = JSON.parse(localStorage.getItem('xnavi.opts') || '{}') } catch (e) { /* 忽略 */ }
-        // 先移屏再开地图：移屏会把窗口搬到副屏并最大化，地图随后在正确屏上打开
+        // 先移屏再切地图：移屏会把窗口搬到副屏并最大化，地图随后在正确屏上显示
         if (opts.autoMove !== false) arrangeWindow()
-        if (opts.autoMap !== false) openMap()
+        // 定位成功后在客户端内切到地图 Tab，不再弹系统浏览器：
+        // 外开浏览器会把用户从游戏/导航界面拽走，且地图本身已经内嵌在这里。
+        if (opts.autoMap !== false) requestMapTab()
       }
       verified.value = nowVerified
     }

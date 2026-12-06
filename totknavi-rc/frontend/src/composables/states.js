@@ -10,8 +10,8 @@ export function stateDef(phase, fam) {
   const n = (EDITION[fam] || EDITION.emu).steps.length
   const d = {
     idle: {
-      title: '还没开始', btn: '开始导航', done: 0, cur: -1,
-      sub: fam === 'pc' ? '启动 TotK-PC 进入游戏，然后点开始' : '打开游戏进入大世界，然后点开始'
+      title: '还没开始', btn: '开始游戏', done: 0, cur: -1,
+      sub: fam === 'pc' ? '点「开始游戏」直接启动 TotK-PC' : '点「开始游戏」启动模拟器'
     },
     hunt: {
       title: '正在找游戏', btn: '停止', done: 0, cur: 0,

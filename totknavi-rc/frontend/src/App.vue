@@ -132,6 +132,7 @@ onMounted(async () => {
   try { await window.go?.main?.App?.SetZoom?.(zoom.value) } catch (e) { /* 浏览器调试无绑定 */ }
   await syncMaximised()
   window.addEventListener('resize', onWinResize)
+  window.addEventListener(core.MAP_TAB_EVENT, onGotoMap)
   core.initDone.value = true
   await core.initMapSrc()
   await core.refreshGameStatus()
@@ -166,6 +167,7 @@ onMounted(async () => {
 onUnmounted(() => {
   if (maxSyncTimer) clearTimeout(maxSyncTimer)
   window.removeEventListener('resize', onWinResize)
+  window.removeEventListener(core.MAP_TAB_EVENT, onGotoMap)
   if (toastTimer) clearTimeout(toastTimer)
   if (pollTimer) clearInterval(pollTimer)
   if (progTimer) clearInterval(progTimer)
@@ -173,6 +175,15 @@ onUnmounted(() => {
 })
 
 function goLogs() { mode.value = 'advanced'; tab.value = 'logs'; settingsOpen.value = false }
+
+// 定位锁定后自动切到地图 Tab（由 useCore.requestMapTab 派发）。
+// 用户此刻正在游戏里，把界面切过去比弹系统浏览器更顺手；
+// 若用户当前在高级设置里操作，则不动他的页面。
+function onGotoMap() {
+  if (mode.value === 'advanced') return
+  mode.value = 'map'
+  settingsOpen.value = false
+}
 </script>
 
 <template>
@@ -252,7 +263,7 @@ function goLogs() { mode.value = 'advanced'; tab.value = 'logs'; settingsOpen.va
         </div>
       </div>
 
-      <label class="pop-row"><span>定位成功后自动打开地图</span>
+      <label class="pop-row" title="定位锁定后自动切到内置地图页（不再打开系统浏览器）"><span>定位成功后自动切到地图</span>
         <span class="sw"><input type="checkbox" v-model="opts.autoMap" @change="setOpt('autoMap')" /><span class="sw-track"><i></i></span></span>
       </label>
       <label class="pop-row" title="定位成功后把 TOTKnavi 移到游戏所在屏之外的屏幕并最大化；游戏退出时还原">
