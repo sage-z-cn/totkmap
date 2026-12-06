@@ -1,5 +1,35 @@
 export namespace main {
 	
+	export class Config {
+	    emu?: string;
+	    autoStartOnGame?: boolean;
+	    gameExe?: string;
+	    autoMoveToSecondary?: boolean;
+	    autoMoveTarget?: string;
+	    saveDirRyujinx?: string;
+	    saveDirEden?: string;
+	    tls?: boolean;
+	    autoOpenMap?: boolean;
+	    autoSwitchToMap?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Config(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.emu = source["emu"];
+	        this.autoStartOnGame = source["autoStartOnGame"];
+	        this.gameExe = source["gameExe"];
+	        this.autoMoveToSecondary = source["autoMoveToSecondary"];
+	        this.autoMoveTarget = source["autoMoveTarget"];
+	        this.saveDirRyujinx = source["saveDirRyujinx"];
+	        this.saveDirEden = source["saveDirEden"];
+	        this.tls = source["tls"];
+	        this.autoOpenMap = source["autoOpenMap"];
+	        this.autoSwitchToMap = source["autoSwitchToMap"];
+	    }
+	}
 	export class OverlayConfig {
 	    source: string;
 	    x: number;

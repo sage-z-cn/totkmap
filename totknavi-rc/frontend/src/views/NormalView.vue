@@ -129,6 +129,28 @@ async function toggleNav() {
 
 function openMap() { core.openMap() }
 
+// ---- 启动游戏（PC 重编译版会自动最大化游戏窗口）----
+const launching = ref(false)
+const launchTip = ref('')
+async function onLaunchGame() {
+  if (launching.value || core.gameRunning.value) return
+  launching.value = true
+  launchTip.value = ''
+  try {
+    const r = await core.launchGame()
+    if (r && r.ok) {
+      launchTip.value = r.already ? '游戏已在运行' : '已启动游戏'
+    } else if (r && r.needPath) {
+      launchTip.value = '未找到游戏，请到高级设置里选择 totk.exe'
+    } else {
+      launchTip.value = (r && r.error) || '启动失败'
+    }
+  } finally {
+    launching.value = false
+    setTimeout(() => { launchTip.value = '' }, 2600)
+  }
+}
+
 // ---- 无边框小地图浮窗控制小卡 ----
 const ovPanelOpen = ref(false)
 const ovSrcLabel = computed(() => {
@@ -220,7 +242,12 @@ async function closeOv() {
 
     <footer class="footer">
       <div class="runstats">
-        <span class="run"><i class="dot" :class="procDotClass"></i>游戏 <b>{{ procText }}</b></span>
+        <button class="run run-btn" :disabled="launching || core.gameRunning.value"
+                :title="core.gameRunning.value ? '游戏已在运行' : '启动游戏（PC 重编译版会自动最大化游戏窗口）'"
+                @click.stop="onLaunchGame">
+          <i class="dot" :class="procDotClass"></i>游戏 <b>{{ core.gameRunning.value ? (core.gameName.value || '运行中') : procText }}</b>
+          <span v-if="!core.gameRunning.value" class="run-act">{{ launching ? '…' : '▶' }}</span>
+        </button>
         <span class="run"><i class="dot" :class="mapDotClass"></i>地图 <b>{{ mapText }}</b></span>
       </div>
       <div class="foot-right">

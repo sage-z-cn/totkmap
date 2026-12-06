@@ -164,11 +164,23 @@ onUnmounted(() => { clearInterval(footTimer); clearTimeout(toastTimer); stopUpdW
 async function loadLocal() {
   try { workDir.value = (await window.go?.main?.App?.WorkDir?.()) || '' } catch (e) { workDir.value = '' }
   try { customMapDir.value = (await window.go?.main?.App?.GetMapDir?.()) || '' } catch (e) { customMapDir.value = '' }
+  try {
+    const g = await window.go?.main?.App?.GameExe?.()
+    gameExePath.value = (g && g.path) || ''
+  } catch (e) { gameExePath.value = '' }
 }
 async function browseMapDir() {
   const dir = await core.pickDir('选择离线地图目录（含 index.html）')
   if (dir) { customMapDir.value = dir; showToast('已选择，点「保存」生效') }
 }
+const gameExePath = ref('')
+async function browseGameExe() {
+  try {
+    const p = await window.go?.main?.App?.PickGameExe?.()
+    if (p) { gameExePath.value = p; showToast('游戏程序已保存') }
+  } catch (e) { showToast('选择失败') }
+}
+
 async function saveMapDir() {
   try {
     const eff = await window.go?.main?.App?.SetMapDir?.(customMapDir.value)
@@ -613,6 +625,13 @@ function copyText(t) {
                 <button class="sm-btn" @click="browseMapDir">浏览</button>
                 <button class="sm-btn primary" @click="saveMapDir">保存</button>
                 <button class="sm-btn" @click="openMapDir">打开</button>
+              </div>
+            </div>
+            <div class="row">
+              <span class="row-lbl">游戏程序</span>
+              <div class="row-ctl">
+                <input v-model="gameExePath" class="field mono" placeholder="留空 = 自动探测 totk.exe" title="PC 重编译版游戏本体路径；点「启动游戏」时使用，留空则按常见目录自动探测" readonly />
+                <button class="sm-btn" @click="browseGameExe">浏览</button>
               </div>
             </div>
             <div class="row">

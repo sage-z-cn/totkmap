@@ -113,7 +113,7 @@
 
     /* ================= 主窗口 ================= */
     .app-window {
-      width: 520px; height: 375px; min-width: 480px; min-height: 350px;
+      width: 900px; height: 640px; min-width: 640px; min-height: 480px;
       max-width: calc(100vw - 24px); max-height: 760px; resize: both;
       border-radius: 16px; background: var(--win-bg); color: var(--text-primary); box-shadow: var(--win-shadow);
       display: flex; flex-direction: column; overflow: hidden; position: relative;
@@ -147,15 +147,16 @@
 
     .segmented {
       position: absolute; left: 50%; transform: translateX(-50%);
-      display: grid; grid-template-columns: 1fr 1fr; padding: 3px; border-radius: 9px;
-      background: var(--seg-bg); border: 1px solid var(--divider); width: 148px; height: 29px;
+      display: grid; grid-template-columns: 1fr 1fr 1fr; padding: 3px; border-radius: 9px;
+      background: var(--seg-bg); border: 1px solid var(--divider); width: 206px; height: 29px;
     }
     .seg-slider {
-      position: absolute; top: 3px; left: 3px; width: calc(50% - 3px); height: calc(100% - 6px);
+      position: absolute; top: 3px; left: 3px; width: calc(100% / 3 - 3px); height: calc(100% - 6px);
       border-radius: 6px; background: var(--seg-thumb); box-shadow: var(--seg-thumb-shadow);
       transition: transform .24s var(--ease-spring); pointer-events: none;
     }
-    .segmented[data-mode="advanced"] .seg-slider { transform: translateX(100%); }
+    .segmented[data-mode="map"] .seg-slider { transform: translateX(calc(100% + 3px)); }
+    .segmented[data-mode="advanced"] .seg-slider { transform: translateX(calc(200% + 6px)); }
     .seg-opt {
       position: relative; z-index: 1; border: none; background: transparent; font-size: var(--fs-sm); font-weight: 500;
       color: var(--text-secondary); display: flex; align-items: center; justify-content: center;
@@ -179,6 +180,9 @@
       display: flex; flex-direction: column; align-items: center; justify-content: center;
       /* 上 padding 大于下 padding → 标题到存档这一组整体下移，上下居中；底 padding 留够避免存档压住底栏分割线 */
       padding: 24px 16px 20px;
+      /* 窗口按主屏比例放大后可能很宽；内容列限宽居中，避免存档条拉成一条横贯全屏的长条。
+         520px 原型宽度下 max-width 不生效，行为与原来一致。 */
+      width: 100%; max-width: 820px; margin: 0 auto;
     }
     .n-title { font-size: 22px; font-weight: 650; height: 26px; line-height: 26px; letter-spacing: .3px; color: var(--text-primary); white-space: nowrap; flex-shrink: 0; transition: color .25s; }
     .n-title.bad { color: var(--danger); }
@@ -235,7 +239,10 @@
     .loc-chip.idle svg { color: var(--text-muted); }
 
     .orbwrap { position: relative; width: 132px; height: 132px; margin-top: 8px; display: grid; place-items: center; flex-shrink: 0; }
-    .ring { position: absolute; inset: 0; pointer-events: none; }
+    /* 圆环必须跟随 orbwrap 尺寸：SVG 自带 width/height=132 属性，只写 inset:0 时
+       仍按属性值渲染，放大容器后圆环会贴在左上角、与居中的按钮错位。
+       SVG 有 viewBox，宽高给 100% 就能等比缩放。 */
+    .ring { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
     .ring .arc {
       fill: none; stroke: var(--status-idle); stroke-opacity: .35; stroke-width: 4; stroke-linecap: round;
       transition: stroke .3s var(--ease-smooth), stroke-opacity .3s var(--ease-smooth);
@@ -325,6 +332,19 @@
     .run { display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-xs); color: var(--text-muted); white-space: nowrap; }
     .run b { color: var(--text-secondary); font-weight: 600; }
     .run + .run { padding-left: 12px; border-left: 1px solid var(--border-strong); }
+    /* 底栏「游戏」是可点按钮：启动游戏本体（PC 重编译版会自动最大化游戏窗口） */
+    .run-btn {
+      border: none; background: transparent; padding: 2px 4px; border-radius: 6px;
+      transition: background .15s, color .15s;
+    }
+    .run-btn:not(:disabled):hover { background: var(--subtle-hover); color: var(--text-primary); }
+    .run-btn:not(:disabled):hover b { color: var(--accent); }
+    .run-btn:disabled { cursor: default; }
+    .run-act {
+      display: inline-grid; place-items: center; min-width: 13px; height: 13px;
+      font-size: 9px; color: var(--accent); border: 1px solid var(--accent-border);
+      border-radius: 4px; background: var(--accent-soft); padding: 0 2px;
+    }
     .foot-right { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
     .foot-btn {
       display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px; border-radius: 7px;
@@ -587,6 +607,22 @@
       width: 100% !important; height: 100% !important;
       min-width: 0; min-height: 0; max-width: none; max-height: none;
       border-radius: 0; resize: none;
+    }
+
+    /* ================= 大窗口下的普通模式尺寸提升 =================
+       默认窗口按主屏比例算，在 1920×1080 以上会明显大于原型设计的 520×375。
+       内容仍居中，但固定 132px 圆环与 22px 标题在大窗里会显得空，这里按视口放大一档。
+       用 min-width 而不是 width，保证用户把窗口缩小时自动退回原始尺寸。 */
+    @media (min-width: 1100px) and (min-height: 780px) {
+      .n-title { font-size: 26px; height: 32px; line-height: 32px; }
+      .n-guidewrap { height: 26px; }
+      .n-guide { font-size: var(--fs-lg); line-height: 22px; max-width: 560px; }
+      .orbwrap { width: 168px; height: 168px; margin-top: 14px; }
+      .orb { width: 120px; height: 120px; flex-shrink: 0; }
+      .orb-ico svg { width: 27px; height: 27px; }
+      .orb-txt { font-size: var(--fs-lg); }
+      .n-stage { padding: 34px 20px 28px; max-width: 900px; }
+      .saverow { height: 48px; margin-top: 12px; }
     }
 
     /* ================= 无边框窗口拖拽（Wails） ================= */

@@ -147,6 +147,89 @@ export function openUrl(url) {
 // resetMapAutoOpen 保留给外部显式复位（默认不用；整个会话只自动开一次网页）
 export function resetMapAutoOpen() { mapAutoOpened = false; mapArmed = false }
 
+// ---- 内嵌地图 Tab（GUI 自托管 app/，核心未启动也能浏览） ----
+// 地图源优先级：GUI 本地托管 > 核心 8766 的 /botw/ > 在线站点。
+export const mapSrc = ref('')
+export const mapServerReady = ref(false)
+export const mapRefreshTick = ref(0)
+export const mapMode = ref('online')   // 'local' | 'online'
+export const initDone = ref(false)
+
+export function refreshMap() {
+  mapRefreshTick.value++
+}
+
+// initMapSrc 解析可用的地图地址：GUI 内置托管 > 核心 /botw/ > 在线站点。
+export async function initMapSrc() {
+  const w = window
+  let local = ''
+  try { local = (await w.go?.main?.App?.LocalMapURL?.()) || '' } catch (e) { local = '' }
+  if (local) {
+    mapSrc.value = local + '/?follow=1'
+    mapMode.value = 'local'
+    mapServerReady.value = true
+    return mapSrc.value
+  }
+  // 没有内置托管：等核心起来走 /botw/（核心会按 map_dir.txt 托管同一份 app/）
+  if (api.value) {
+    mapSrc.value = api.value + '/botw/?follow=1'
+    mapMode.value = 'local'
+    mapServerReady.value = true
+    return mapSrc.value
+  }
+  mapSrc.value = 'https://totk.yalin.site/?follow=1'
+  mapMode.value = 'online'
+  mapServerReady.value = true
+  return mapSrc.value
+}
+
+// ---- 游戏进程联动：启动游戏 / 进程状态 ----
+export const gameRunning = ref(false)
+export const gameName = ref('')
+export const gamePid = ref(0)
+
+// refreshGameStatus 读 GUI 侧的进程状态（Wails 绑定；浏览器调试时为未运行）。
+export async function refreshGameStatus() {
+  const w = window
+  if (!w.go?.main?.App?.GameStatus) return
+  try {
+    const st = await w.go.main.App.GameStatus()
+    gameRunning.value = !!st?.running
+    gameName.value = st?.name || ''
+    gamePid.value = st?.pid || 0
+  } catch (e) { /* 忽略 */ }
+}
+
+// launchGame 启动游戏本体（PC 重编译版会自动最大化游戏窗口）。
+export async function launchGame() {
+  const w = window
+  if (!w.go?.main?.App?.LaunchGame) return { ok: false, error: '浏览器调试模式不支持启动游戏' }
+  try {
+    const r = await w.go.main.App.LaunchGame()
+    await refreshGameStatus()
+    return r || { ok: false, error: '启动失败' }
+  } catch (e) { return { ok: false, error: String(e) } }
+}
+
+// 移屏请求：单次失败不等于整局放弃。后端在「窗口句柄还没就绪 / 写入失败」这类瞬时
+// 状态下会返回 ok:false，这里按 0/400/1200/2500ms 重试；明确不可重试的原因直接结束。
+// navi-minimized 不重试：用户的窗口缩在任务栏时不该被弹出来抢游戏焦点。
+const MOVE_RETRY_DELAYS = [0, 400, 1200, 2500]
+const MOVE_NO_RETRY = ['disabled', 'single-monitor', 'target-not-found', 'navi-minimized']
+
+// arrangeWindow 定位成功后把窗口移到副屏并最大化（设置里可关闭）。
+export async function arrangeWindow() {
+  const w = window
+  if (!w.go?.main?.App?.ArrangeWindowForGame) return
+  for (let i = 0; i < MOVE_RETRY_DELAYS.length; i++) {
+    if (MOVE_RETRY_DELAYS[i]) await new Promise(r => setTimeout(r, MOVE_RETRY_DELAYS[i]))
+    let r = null
+    try { r = await w.go.main.App.ArrangeWindowForGame() } catch (e) { continue }
+    if (r && (r.moved || r.ok)) return
+    if (r && MOVE_NO_RETRY.includes(r.reason)) return
+  }
+}
+
 // ---- 轮询：一次拿齐 control + pos ----
 // core 没启动（api 为空）时直接返回——界面显示待命，探端口只在用户点定位时做。
 export async function refresh() {
@@ -187,6 +270,8 @@ export async function refresh() {
         mapArmed = false
         let opts = {}
         try { opts = JSON.parse(localStorage.getItem('xnavi.opts') || '{}') } catch (e) { /* 忽略 */ }
+        // 先移屏再开地图：移屏会把窗口搬到副屏并最大化，地图随后在正确屏上打开
+        if (opts.autoMove !== false) arrangeWindow()
         if (opts.autoMap !== false) openMap()
       }
       verified.value = nowVerified

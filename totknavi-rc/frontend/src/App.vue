@@ -2,10 +2,12 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import NormalView from './views/NormalView.vue'
 import AdvancedView from './views/AdvancedView.vue'
+import MapView from './views/MapView.vue'
 import FeedbackModal from './components/FeedbackModal.vue'
 import * as core from './composables/useCore'
 
-const mode = ref(location.hash.startsWith('#advanced') ? 'advanced' : 'normal')
+const mode = ref(location.hash.startsWith('#advanced') ? 'advanced'
+  : (location.hash.startsWith('#map') ? 'map' : 'normal'))
 // 支持 #advanced/relocate 这类深链（截图核对与"直接打开某一页"用）
 const tab = ref((location.hash.match(/^#advanced\/([a-z]+)/) || [])[1] || 'logs')
 const settingsOpen = ref(false)
@@ -69,7 +71,7 @@ function applyCustom() {
 }
 
 // ---------- 开关（即时生效，先落本地） ----------
-const opts = ref(JSON.parse(localStorage.getItem('xnavi.opts') || '{"autoMap":true,"autoSave":true,"preferLocal":true,"autoUpdate":true,"tipsRotate":true}'))
+const opts = ref(JSON.parse(localStorage.getItem('xnavi.opts') || '{"autoMap":true,"autoMove":true,"autoSave":true,"preferLocal":true,"autoUpdate":true,"tipsRotate":true}'))
 function setOpt(k) {
   localStorage.setItem('xnavi.opts', JSON.stringify(opts.value))
   window.dispatchEvent(new CustomEvent('xnavi-opts'))
@@ -88,8 +90,36 @@ function copyTheme() {
 }
 
 // ---------- 窗口控制 ----------
+const maximised = ref(false)
+// 最大化状态以 Go 侧为准（无边框窗口前端拿不到可靠的窗口状态）。
+async function syncMaximised() {
+  try {
+    const v = await window.go?.main?.App?.IsMaximised?.()
+    if (typeof v === 'boolean') maximised.value = v
+  } catch (e) { /* 浏览器调试无绑定 */ }
+}
+async function toggleMaximise() {
+  try {
+    const v = await window.go?.main?.App?.ToggleMaximise?.()
+    if (typeof v === 'boolean') maximised.value = v
+  } catch (e) { /* 浏览器调试无绑定 */ }
+  // 状态落定略有延迟，再对一次图标
+  setTimeout(syncMaximised, 160)
+}
 function minimise() { window.runtime?.WindowMinimise?.() }
 function closeWin() { window.runtime?.Quit?.() }
+
+// 最大化/还原/移屏都会改变视口尺寸，借 resize 事件重新对齐图标，避免轮询。
+let maxSyncTimer = null
+function onWinResize() {
+  if (maxSyncTimer) clearTimeout(maxSyncTimer)
+  maxSyncTimer = setTimeout(syncMaximised, 120)
+}
+// 双击标题栏空白处 = 最大化/还原（与系统标题栏习惯一致）
+function onTitlebarDblClick(e) {
+  if (e.target && e.target.closest && e.target.closest('button, .segmented, input, .ver-chip')) return
+  toggleMaximise()
+}
 
 // ---------- 数据轮询 ----------
 onMounted(async () => {
@@ -100,6 +130,11 @@ onMounted(async () => {
   try { core.lockVersion(await window.go?.main?.App?.Version?.()) } catch (e) { /* 浏览器调试无绑定 */ }
   // 应用已保存的缩放档位到窗口尺寸（CSS zoom 已由 rootStyle 生效）
   try { await window.go?.main?.App?.SetZoom?.(zoom.value) } catch (e) { /* 浏览器调试无绑定 */ }
+  await syncMaximised()
+  window.addEventListener('resize', onWinResize)
+  core.initDone.value = true
+  await core.initMapSrc()
+  await core.refreshGameStatus()
   await core.initLogs()
   await core.refreshSaveInfo()
   await core.refreshOverlayStatus()
@@ -129,6 +164,8 @@ onMounted(async () => {
   }, 2000)
 })
 onUnmounted(() => {
+  if (maxSyncTimer) clearTimeout(maxSyncTimer)
+  window.removeEventListener('resize', onWinResize)
   if (toastTimer) clearTimeout(toastTimer)
   if (pollTimer) clearInterval(pollTimer)
   if (progTimer) clearInterval(progTimer)
@@ -140,7 +177,7 @@ function goLogs() { mode.value = 'advanced'; tab.value = 'logs'; settingsOpen.va
 
 <template>
   <div class="app-window" id="appWin" :data-theme="theme" :style="rootStyle">
-    <header class="titlebar">
+    <header class="titlebar" @dblclick="onTitlebarDblClick">
       <div class="brand-zone">
         <div class="brand-logo" aria-hidden="true">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
@@ -157,6 +194,7 @@ function goLogs() { mode.value = 'advanced'; tab.value = 'logs'; settingsOpen.va
       <div class="segmented" :data-mode="mode">
         <div class="seg-slider"></div>
         <button class="seg-opt" :class="{ active: mode === 'normal' }" @click="mode = 'normal'">普通模式</button>
+        <button class="seg-opt" :class="{ active: mode === 'map' }" @click="mode = 'map'">地图</button>
         <button class="seg-opt" :class="{ active: mode === 'advanced' }" @click="mode = 'advanced'">高级设置</button>
       </div>
 
@@ -169,6 +207,15 @@ function goLogs() { mode.value = 'advanced'; tab.value = 'logs'; settingsOpen.va
         </button>
         <button class="icon-btn" title="最小化" @click="minimise">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="5" y1="12" x2="19" y2="12" /></svg>
+        </button>
+        <button class="icon-btn" :title="maximised ? '还原' : '最大化'" @click="toggleMaximise">
+          <svg v-if="!maximised" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <rect x="4" y="4" width="16" height="16" rx="2" />
+          </svg>
+          <svg v-else width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <rect x="4" y="8" width="12" height="12" rx="2" />
+            <path d="M8 8V6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-2" />
+          </svg>
         </button>
         <button class="icon-btn close" title="关闭" @click="closeWin">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="6" y1="6" x2="18" y2="18" /><line x1="18" y1="6" x2="6" y2="18" /></svg>
@@ -208,6 +255,10 @@ function goLogs() { mode.value = 'advanced'; tab.value = 'logs'; settingsOpen.va
       <label class="pop-row"><span>定位成功后自动打开地图</span>
         <span class="sw"><input type="checkbox" v-model="opts.autoMap" @change="setOpt('autoMap')" /><span class="sw-track"><i></i></span></span>
       </label>
+      <label class="pop-row" title="定位成功后把 TOTKnavi 移到游戏所在屏之外的屏幕并最大化；游戏退出时还原">
+        <span>定位后自动移屏</span>
+        <span class="sw"><input type="checkbox" v-model="opts.autoMove" @change="setOpt('autoMove')" /><span class="sw-track"><i></i></span></span>
+      </label>
       <label class="pop-row"><span>自动同步存档</span>
         <span class="sw"><input type="checkbox" v-model="opts.autoSave" @change="setOpt('autoSave')" /><span class="sw-track"><i></i></span></span>
       </label>
@@ -221,6 +272,7 @@ function goLogs() { mode.value = 'advanced'; tab.value = 'logs'; settingsOpen.va
 
     <div class="window-body" @click="settingsOpen = false">
       <NormalView v-if="mode === 'normal'" @open-logs="goLogs" />
+      <MapView v-else-if="mode === 'map'" />
       <AdvancedView v-else :model-tab="tab" />
     </div>
 
