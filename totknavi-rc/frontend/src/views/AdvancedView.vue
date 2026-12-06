@@ -293,7 +293,6 @@ const lanUrl = computed(() => core.lanUrl.value || '—')
 const localMap = computed(() => workDir.value ? workDir.value + '\\app' : '.\\app')
 // ---- 增量更新（S5）----
 const showNotes = ref(false)
-const notesKind = ref('nav')
 const netDetail = computed(() => {
   const d = netDiag.value
   if (!d) return '尚未检测'
@@ -301,7 +300,7 @@ const netDetail = computed(() => {
 })
 let stopUpdWatch = null
 
-const hasUpdate = computed(() => !!(core.upd.navReady || core.upd.mapReady))
+const hasUpdate = computed(() => !!core.upd.mapReady)
 const updBusy = computed(() => core.upd.busy)
 const updPct = computed(() => {
   const t = core.upd.bytesTotal || 0
@@ -316,20 +315,6 @@ const updText = computed(() => {
   if (u.phase === 'done') return u.msg || '更新完成'
   if (u.phase === 'error') return u.error || '更新失败'
   return u.msg || ''
-})
-const navPill = computed(() => {
-  const u = core.upd
-  // build = 内容指纹：版本号相同但内容变了，显示 build 变化，不再是 rc1 → rc1 的迷糊账
-  const withBuild = (v, b) => b ? `${v || ''} (${b})` : (v || '')
-  if (u.pendingRestart && u.navVersion) return `${u.navVersion}（重启生效）`
-  if (u.navReady && u.navVersion) {
-    const sameVersion = u.navLocal === u.navVersion
-    if (sameVersion && u.navLocalBuild && u.navRemoteBuild && u.navLocalBuild !== u.navRemoteBuild) {
-      return `${u.navVersion} (${u.navLocalBuild}→${u.navRemoteBuild})`
-    }
-    return `${withBuild(u.navLocal || core.version.value, sameVersion ? '' : u.navLocalBuild)} → ${withBuild(u.navVersion, u.navRemoteBuild)}`
-  }
-  return withBuild(u.navVersion || u.navLocal || core.version.value, u.navLocal === u.navVersion ? u.navLocalBuild : '')
 })
 const mapPill = computed(() => {
   const u = core.upd
@@ -358,9 +343,8 @@ const tilesPill = computed(() => {
   return `${u.tilesVersion || u.tilesLocal}（已最新）`
 })
 const tilesSize = computed(() => core.upd.tilesBytes ? (core.upd.tilesBytes / 1048576).toFixed(0) + ' MB' : '')
-const navNotes = computed(() => core.upd.navNotes || [])
 const mapNotes = computed(() => core.upd.mapNotes || [])
-const modalNotes = computed(() => (notesKind.value === 'map' ? mapNotes.value : navNotes.value))
+const modalNotes = computed(() => mapNotes.value)
 
 function fmtMB(n) {
   if (!n) return '0 MB'
@@ -372,7 +356,7 @@ async function checkUpd() {
   await core.checkUpdates()
   const u = core.upd
   if (u.checkError) showToast('检查失败：' + u.checkError)
-  else if (!u.navReady && !u.mapReady) showToast('已是最新版本')
+  else if (!u.mapReady) showToast('已是最新版本')
   else showToast('发现新版本')
 }
 async function doUpdate(kind) {
@@ -383,8 +367,7 @@ async function restartNow() {
   showToast('正在重启…')
   await core.restartApp()
 }
-function openNotes(kind) {
-  notesKind.value = kind
+function openNotes() {
   showNotes.value = true
 }
 
@@ -659,30 +642,6 @@ function copyText(t) {
           <div class="card">
             <div class="card-head">
               <span class="card-ico">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12" /><path d="M7 10l5 5 5-5" /><path d="M5 20h14" /></svg>
-              </span>
-              <div class="card-headtext">
-                <div class="card-title">定位导航程序 <span class="ver-pill mono" :class="{ new: core.upd.navReady }">{{ navPill }}</span></div>
-              </div>
-              <span class="act-leader"></span>
-              <div class="card-actions">
-                <button v-if="navNotes.length" class="text-link" @click="openNotes('nav')">更新内容</button>
-                <button v-if="core.upd.pendingRestart && !updBusy" class="sm-btn primary act-btn" @click="restartNow">立即重启</button>
-                <button v-else-if="core.upd.navReady" class="sm-btn primary act-btn" :disabled="updBusy" @click="doUpdate('nav')">立即更新</button>
-                <button v-else class="sm-btn act-btn" :disabled="updBusy" @click="checkUpd">检查更新</button>
-              </div>
-            </div>
-            <div class="upd-desc">{{ core.upd.kind === 'nav' ? updText : (core.upd.pendingRestart ? '已更新，重启程序生效' : '只下载有变化的文件，失败自动回滚') }}</div>
-            <div class="pad">
-              <div class="prog-track" :class="{ on: updBusy && core.upd.kind === 'nav' }">
-                <div class="prog-fill" :style="{ width: (updBusy && core.upd.kind === 'nav' ? updPct : 0) + '%' }"></div>
-              </div>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <span class="card-ico">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l-6 3V6l6-3 6 3 6-3v15l-6 3-6-3z" /><path d="M9 3v15M15 6v15" /></svg>
               </span>
               <div class="card-headtext">
@@ -690,8 +649,9 @@ function copyText(t) {
               </div>
               <span class="act-leader"></span>
               <div class="card-actions">
-                <button v-if="mapNotes.length" class="text-link" @click="openNotes('map')">更新内容</button>
-                <button v-if="core.upd.mapReady" class="sm-btn primary act-btn" :disabled="updBusy" @click="doUpdate('map')">下载</button>
+                <button v-if="mapNotes.length" class="text-link" @click="openNotes()">更新内容</button>
+                <button v-if="core.upd.pendingRestart && !updBusy" class="sm-btn primary act-btn" @click="restartNow">立即重启</button>
+                <button v-else-if="core.upd.mapReady" class="sm-btn primary act-btn" :disabled="updBusy" @click="doUpdate('map')">下载</button>
                 <button v-else-if="mapChecked" class="sm-btn act-btn" disabled>已是最新</button>
                 <button v-else class="sm-btn act-btn" :disabled="updBusy" @click="checkUpd">检查更新</button>
               </div>
@@ -743,7 +703,7 @@ function copyText(t) {
         <button class="modal-close" @click="showNotes = false">✕</button>
         <div class="modal-title">更新内容</div>
         <div class="ver-head">
-          <span class="mono" style="color: var(--accent);">{{ notesKind === 'map' ? core.upd.mapVersion : core.upd.navVersion }}</span>
+          <span class="mono" style="color: var(--accent);">{{ core.upd.mapVersion }}</span>
           <span class="ver-date">{{ core.upd.checkedAt }}</span>
         </div>
         <ul class="ver-ul">

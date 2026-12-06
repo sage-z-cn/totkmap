@@ -17,7 +17,7 @@ let pollTimer = null
 let progTimer = null
 let updCheckTimer = null
 
-const hasNewUpdate = computed(() => !!(core.upd.navReady || core.upd.mapReady))
+const hasNewUpdate = computed(() => !!core.upd.mapReady)
 function goUpdates() { mode.value = 'advanced'; tab.value = 'updates'; settingsOpen.value = false }
 
 // ---------- 主题 ----------
@@ -148,7 +148,7 @@ onMounted(async () => {
         if (!core.upd.busy || tries >= 25) {
           clearInterval(updCheckTimer)
           updCheckTimer = null
-          if (core.upd.navReady || core.upd.mapReady) {
+          if (core.upd.mapReady) {
             showToast('发现新版本，点击版本号前往更新')
           }
         }

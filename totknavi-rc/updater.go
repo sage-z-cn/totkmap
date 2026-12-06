@@ -26,8 +26,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"sort"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -47,6 +49,22 @@ var updateSkipFiles = map[string]bool{
 var updateSkipDirs = map[string]bool{"app": true, ".update": true, "diagnostics": true, "backup": true, "profiles": true}
 var updateSkipPrefix = []string{"known_", "chain_cache", "totknavi-diag-"}
 var updateSkipSuffix = []string{".log", ".err", ".tmp"}
+
+// protectedMapFiles 地图包里由本分支改写的文件，更新时一律跳过。
+//
+// 地图更新来自上游站点，按 SHA-256 比对本地文件。这些文件的内容被本分支改过
+// （缩放倍率持久化、龙实时位置图层、呀哈哈图层弱化等），哈希必然与上游不同，
+// 不拦下来会在第一次地图更新时被上游版本整体覆盖，本分支的地图改动全部丢失。
+// 需要跟随上游时，先手工合并再从这里移除。
+var protectedMapFiles = map[string]bool{
+	"index.html":              true,
+	"sw.js":                   true,
+	"js/app.js":               true,
+	"js/dragon-layer.js":      true,
+	"js/dragon-live.js":       true,
+	"js/korok-layer.js":       true,
+	"js/totk-canvas-layer.js": true,
+}
 
 type updEntry struct {
 	Path string `json:"p"`
@@ -162,6 +180,10 @@ func sha256File(p string) (string, error) {
 
 func skipUpdatePath(rel string, forNav bool) bool {
 	base := filepath.Base(rel)
+	slashRel := filepath.ToSlash(rel)
+	if protectedMapFiles[slashRel] {
+		return true
+	}
 	if forNav {
 		parts := strings.Split(filepath.ToSlash(rel), "/")
 		if len(parts) > 1 && updateSkipDirs[parts[0]] {
@@ -382,12 +404,8 @@ func (a *App) UpdateCheck() map[string]any {
 
 		// 磁盘哈希比对全部在锁外完成，避免阻塞前端 UpdateState() 轮询
 		ap := readApplied(a)
-		var navNeed, mapNeed int
-		var navBytes, mapBytes int64
-		if m.Nav != nil {
-			need, b := localPlan(a.navRoot(), m.Nav, true)
-			navNeed, navBytes = len(need), b
-		}
+		var mapNeed int
+		var mapBytes int64
 		if m.Map != nil {
 			need, b := localPlan(a.mapRoot(), m.Map, false)
 			mapNeed, mapBytes = len(need), b
@@ -406,26 +424,12 @@ func (a *App) UpdateCheck() map[string]any {
 			tilesReady = tilesLocal == "" || tilesLocal != m.Tiles.Version
 		}
 		navLocal := ap.NavVersion
-		navLocalBuild := ap.NavBuild
 		mapLocal := ap.MapVersion
-		navRemoteBuild := ""
 		if navLocal == "" {
 			navLocal = appVersion // 干净安装（没有 state.json）时按程序自身版本显示
 		}
 		// 地图包不随程序分发（发布包只有 exe + data + 文档，没有 app/）。
 		// 没通过更新器下载过就显示"未下载"——这是诚实的，点下载会从站点取地图文件。
-		if m.Nav != nil {
-			navRemoteBuild = m.Nav.Build
-			// 干净安装时用程序自带的 build 标识（老程序没写 state.json 时，
-			// 靠 exe 内容指纹算出，和线上清单同算法）——否则旧的 build 空值会误判成有更新。
-			if navLocalBuild == "" {
-				navLocalBuild = localNavBuildSection(a.workDir, m.Nav)
-			}
-			if navNeed == 0 {
-				navLocal = m.Nav.Version
-				navLocalBuild = m.Nav.Build
-			}
-		}
 		if m.Map != nil && mapNeed == 0 {
 			mapLocal = m.Map.Version
 		} else if mapLocal == "" {
@@ -436,22 +440,21 @@ func (a *App) UpdateCheck() map[string]any {
 
 		upd.mu.Lock()
 		upd.man, upd.checkedAt, upd.checkErr, upd.baseUsed = m, time.Now(), "", base
-		upd.navReady = navNeed > 0
+		// 程序本体不参与在线更新：只按地图与瓦片算"可更新"。
+		upd.navReady = false
 		upd.mapReady = mapNeed > 0
 		if m.Tiles != nil {
 			upd.tilesLocal = tilesLocal
 			upd.tilesReady = tilesReady
 		}
 		upd.navLocal = navLocal
-		upd.navLocalBuild = navLocalBuild
-		upd.navRemoteBuild = navRemoteBuild
 		upd.mapLocal = mapLocal
 		upd.busy, upd.phase = false, "idle"
 		upd.pendingRestart = ap.Pending
-		upd.filesTotal, upd.bytesTotal = navNeed+mapNeed, navBytes+mapBytes
-		upd.msg = fmt.Sprintf("检查完成：程序 %d 个文件、地图 %d 个文件需要更新", navNeed, mapNeed)
+		upd.filesTotal, upd.bytesTotal = mapNeed, mapBytes
+		upd.msg = fmt.Sprintf("检查完成：地图 %d 个文件需要更新", mapNeed)
 		upd.mu.Unlock()
-		logToFile(a, fmt.Sprintf("[update] checked: nav %d files / map %d files", navNeed, mapNeed))
+		logToFile(a, fmt.Sprintf("[update] checked: map %d files", mapNeed))
 	}()
 	return map[string]any{"ok": true, "started": true}
 }
@@ -483,16 +486,18 @@ func (a *App) UpdateStart(kind string) map[string]any {
 		return map[string]any{"ok": true, "started": true}
 	}
 
-	sec := upd.man.Nav
-	root := a.navRoot()
-	if kind == "map" {
-		sec, root = upd.man.Map, a.mapRoot()
+	if kind == "nav" {
+		upd.mu.Unlock()
+		return map[string]any{"ok": false, "error": "程序本体不提供在线更新，请手动下载覆盖"}
 	}
+
+	sec := upd.man.Map
+	root := a.mapRoot()
 	if sec == nil {
 		upd.mu.Unlock()
 		return map[string]any{"ok": false, "error": "清单里没有这一项"}
 	}
-	need, total := localPlan(root, sec, kind == "nav")
+	need, total := localPlan(root, sec, false)
 	if len(need) == 0 {
 		upd.mu.Unlock()
 		return map[string]any{"ok": true, "uptodate": true}
@@ -759,10 +764,7 @@ func applyPending(a *App, p updPlan) error {
 	if p.Kind == "tiles" {
 		return applyTiles(a, p)
 	}
-	root := a.workDir
-	if p.Kind == "map" {
-		root = a.mapRoot()
-	}
+	root := a.mapRoot()
 	srcDir := filepath.Join(pendingRoot(a), p.Kind)
 	backupRoot := filepath.Join(a.workDir, ".update", "backup-"+time.Now().Format("20060102-150405")+"-"+p.Kind)
 
@@ -809,24 +811,54 @@ func applyPending(a *App, p updPlan) error {
 	_ = os.Remove(pendingRoot(a))
 
 	ap := readApplied(a)
-	if p.Kind == "nav" {
-		ap.NavVersion = p.Version
-		ap.NavBuild = p.Build
-		upd.mu.Lock()
-		upd.navLocal, upd.navReady = p.Version, false
-		upd.navLocalBuild = p.Build
-		upd.mu.Unlock()
-	} else {
-		ap.MapVersion = p.Version
-		upd.mu.Lock()
-		upd.mapLocal, upd.mapReady = p.Version, false
-		upd.mu.Unlock()
-	}
+	ap.MapVersion = p.Version
+	upd.mu.Lock()
+	upd.mapLocal, upd.mapReady = p.Version, false
+	upd.mu.Unlock()
 	ap.AppliedAt = time.Now().Format(time.RFC3339)
 	ap.Pending = hasPending(a)
 	writeApplied(a, ap)
+	// 地图文件被换掉后必须让 Service Worker 换缓存桶：sw.js 本身在保护名单里、
+	// 版本号不会跟着上游走，不主动 bump 就会出现"文件换了但页面还是旧的"。
+	if p.Kind == "map" {
+		bumpServiceWorkerVersion(a.mapRoot())
+	}
 	logToFile(a, fmt.Sprintf("[update] applied %s -> %s (%d files)", p.Kind, p.Version, len(p.Files)))
 	return nil
+}
+
+// bumpServiceWorkerVersion 把 app/sw.js 里的 SW_VER 递增一位。
+//
+// 网页的 Service Worker 用 SW_VER 做缓存桶名，命中缓存就直接返回、不再请求网络。
+// 地图更新替换了 js/css/data，若桶名不变，浏览器仍会从旧桶取旧文件，
+// 表现为"更新成功了但页面没变"。这里只改版本号本身，不动 sw.js 其余内容。
+func bumpServiceWorkerVersion(mapRoot string) {
+	p := filepath.Join(mapRoot, "sw.js")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return
+	}
+	re := regexp.MustCompile(`(?m)^var SW_VER = '([^']*)';`)
+	m := re.FindSubmatch(b)
+	if m == nil {
+		logToFile(nil, "[update] sw.js 未找到 SW_VER，跳过缓存版本递增")
+		return
+	}
+	old := string(m[1])
+	// 形如 v1.9.4-164：末尾数字 +1；没有后缀时补 -1。
+	idx := strings.LastIndex(old, "-")
+	next := old + "-1"
+	if idx >= 0 {
+		if n, err := strconv.Atoi(old[idx+1:]); err == nil {
+			next = old[:idx] + "-" + strconv.Itoa(n+1)
+		}
+	}
+	nb := re.ReplaceAll(b, []byte("var SW_VER = '"+next+"';"))
+	if err := os.WriteFile(p, nb, 0644); err != nil {
+		logToFile(nil, "[update] sw.js 写入失败："+err.Error())
+		return
+	}
+	logToFile(nil, "[update] sw.js SW_VER "+old+" -> "+next)
 }
 
 // applyTiles 解压瓦片整包并整目录替换（目录改名，不逐文件覆盖——1 万个文件太慢）。

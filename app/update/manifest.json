@@ -2,50 +2,6 @@
   "schema": 1,
   "generated": "2026-12-06T00:41:47+0800",
   "filesUrl": "https://totk.yalin.site/update/files/",
-  "nav": {
-    "version": "v4.0.0-rc3",
-    "build": "d8f61df1",
-    "notes": [
-      "新增游戏内原生无边框置顶小地图浮窗（基于原生 `WS_POPUP` + WebView2，零白边、仅增 29 KB）：支持方形/圆形（暗金细圆环）切换、调整位置/锁定原地对齐、全局热键显隐（不抢游戏焦点）、鼠标穿透与不透明度调节",
-      "新增主浏览器 → 浮窗/手机显示分类实时同步（`/ui-prefs` + 可开关控制）：自动同步探索分类、任务图标、材料 Tab 与勾选、隐藏已完成/名称/轮廓，未定位时同步切层、游戏中按角色所在层为准",
-      "「打开地图」与「小窗」统一共用「优先本地 / 在线」地图源（装有离线地图时自动按需拉起本地服务秒开），网页端隐藏按钮（👁）移至 📱 手机镜像下方并在隐藏态底部居中显示实时坐标胶囊",
-      "根治定位核心 `handlePos()` 递归读锁导致的 `/pos` 与停止定位偶发卡死问题"
-    ],
-    "files": [
-      {
-        "p": "README.txt",
-        "h": "6f36edb621b57899388c01b5e59f4ca2bd1431e2d2e2fac627b13cd0914a17a8",
-        "s": 1887
-      },
-      {
-        "p": "TROUBLESHOOTING.md",
-        "h": "2065aabb80479c305fe879e1ff81c25e0a9b0f07f2564ec00cb56fed03054e30",
-        "s": 6684
-      },
-      {
-        "p": "data/shrine_entrances.json",
-        "h": "a879c6c6e770a5f6a9f52c7a85352fbbc1b43797b57c4a8b1a7464de64d92ee2",
-        "s": 33170
-      },
-      {
-        "p": "totknavi-core.exe",
-        "h": "2b3d7c168f26f0560c3a0b305bef4bf2e055ba2035f426e2519d1669b7f94b76",
-        "s": 8213504
-      },
-      {
-        "p": "totknavi.exe",
-        "h": "6a124e100c82cc457115ee9cad626eb4dc76577fdc9ae0f9e142cfb47119723c",
-        "s": 13022720
-      },
-      {
-        "p": "xnavi-mirror-v0.2.0.apk",
-        "h": "3755114cc664695c52d8a34e14118c0641c27817980bd6c1e25465c7cc686a44",
-        "s": 26435
-      }
-    ],
-    "count": 6,
-    "bytes": 21304400
-  },
   "map": {
     "version": "V2.9.9",
     "build": "febdf83d",

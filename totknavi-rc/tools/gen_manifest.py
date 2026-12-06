@@ -42,6 +42,18 @@ NAV_SKIP_SUFFIX = (".log", ".err", ".tmp")
 
 MAP_SKIP_FILES = {".DS_Store", "Thumbs.db", ".gitattributes"}
 MAP_SKIP_SUFFIX = (".tmp",)
+# 本分支改写过、且客户端更新时会保护的地图文件。清单里带上它们只会让客户端
+# 每次都算出"有更新"却永远下不下来，所以生成端也一并排除。
+# 与 totknavi-rc/updater.go 的 protectedMapFiles 必须保持一致。
+MAP_PROTECTED = {
+    "index.html",
+    "sw.js",
+    "js/app.js",
+    "js/dragon-layer.js",
+    "js/dragon-live.js",
+    "js/korok-layer.js",
+    "js/totk-canvas-layer.js",
+}
 # 瓦片位于 tiles_obj/（7530 个 webp，随整合包分发），update/ 是站点更新目录，均不进地图文件级清单
 MAP_SKIP_DIRS = {"tiles_obj", "update"}
 MAP_TEXT_EXTS = (".js", ".css", ".html", ".json", ".txt", ".md", ".svg")
@@ -163,9 +175,11 @@ def collect(root, skip, git_only=False, check_lf=False):
     return out
 
 
-def build_section(root, version, skip, files_dir, notes, copy_blobs=True, git_only=False, check_lf=False):
+def build_section(root, version, skip, files_dir, notes, copy_blobs=True, git_only=False, check_lf=False, exclude=None):
     entries, copied = [], 0
     for rel, full, size in collect(root, skip, git_only=git_only, check_lf=check_lf):
+        if exclude and rel in exclude:
+            continue
         h = sha256_of(full)
         if copy_blobs:
             dst = os.path.join(files_dir, h)
@@ -251,7 +265,8 @@ def main():
                                       skip_map, files_dir, map_notes,
                                       copy_blobs=(a.map_url_mode == "hash"),
                                       git_only=(a.map_url_mode == "path"),
-                                      check_lf=(a.map_url_mode == "path"))
+                                      check_lf=(a.map_url_mode == "path"),
+                                      exclude=MAP_PROTECTED)
         man["map"]["filesUrl"] = a.map_files_url if a.map_files_url.endswith("/") else a.map_files_url + "/"
         man["map"]["urlMode"] = a.map_url_mode
         if not a.quiet:

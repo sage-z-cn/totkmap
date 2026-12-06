@@ -69,7 +69,7 @@ TOTKmap/
 
 - **双模式界面**：「王国暗金」深色主题与「古卷暖金」浅色主题一键切换
 - **游戏内小地图浮窗**：原生无边框置顶窗口叠在游戏画面上，方形 / 圆形可切，全局热键显隐，支持鼠标穿透与不透明度调节
-- **在线增量更新**：程序本体与离线地图数据按需增量下载，不再每次拖完整包
+- **离线地图增量更新**：地图数据按需增量下载，不再每次拖完整包；程序本体不联网更新，升级请手动覆盖 exe
 - **侧边栏四页**：实时定位（坐标 / 层 / 锁定来源）、导航目标（与地图双向同步）、存档进度（24 项）、设置
 
 **注意事项**（完整版见导航包内 `README.md`）：
@@ -122,6 +122,6 @@ TOTKmap/
 | 产品线 | Releases 标签前缀 | 当前版本 | 形态 |
 |---|---|---|---|
 | **网页地图**（本仓库主体） | `totkmap-vX.Y.Z` | 见 Releases | 在线版 <https://totk.yalin.site> 自动部署；离线包为 `app/` 全量压缩 |
-| **导航程序 TOTKnavi** | `totknavi-vX.Y.Z` | 见 Releases | 单一程序（自动识别 PC 重编译 / Ryujinx / Eden），支持在线增量更新 |
+| **导航程序 TOTKnavi** | `totknavi-vX.Y.Z` | 见 Releases | 单一程序（自动识别 PC 重编译 / Ryujinx / Eden），升级需手动覆盖 exe |
 
 完整更新记录见 [CHANGELOG.md](CHANGELOG.md)，发布说明写法见 [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md)。

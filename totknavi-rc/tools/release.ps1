@@ -180,27 +180,25 @@ $withMapFlag = if ($WithMap) { "1" } else { "0" }
 & python -c $packScript $stageDir $navZip $pkgZip (Join-Path $repoDir "app") $withMapFlag
 if ($LASTEXITCODE -ne 0) { throw "打包 ZIP 失败" }
 
-Write-Host "=== [5/6] 生成更新清单（自动提取 CHANGELOG 摘要 + build 指纹） ===" -ForegroundColor Cyan
+# 只生成地图段清单。程序本体不提供在线更新（客户端已移除该能力），
+# 清单里给 nav 段只会让客户端下载一堆永远用不上的 blob。
 $updOut = Join-Path $relDir "update"
-$genArgs = @(
-    (Join-Path $PSScriptRoot "gen_manifest.py"),
-    "--nav-dir", $stageDir,
-    "--nav-version", $Version,
-    "--nav-notes-from-changelog", (Join-Path $repoDir "CHANGELOG.md"),
-    "--nav-program", "TOTKnavi",
-    "--out", $updOut
-)
 if ($MapVersion) {
-    $genArgs += @(
+    Write-Host "=== [5/6] 生成地图更新清单（自动提取 CHANGELOG 摘要） ===" -ForegroundColor Cyan
+    $genArgs = @(
+        (Join-Path $PSScriptRoot "gen_manifest.py"),
         "--map-dir", (Join-Path $repoDir "app"),
         "--map-version", $MapVersion,
         "--map-notes-from-changelog", (Join-Path $repoDir "CHANGELOG.md"),
         "--map-program", "TOTKmap",
-        "--map-url-mode", "path"
+        "--map-url-mode", "path",
+        "--out", $updOut
     )
+    & python @genArgs
+    if ($LASTEXITCODE -ne 0) { throw "生成清单失败" }
+} else {
+    Write-Host "=== [5/6] 跳过更新清单（未指定 -MapVersion） ===" -ForegroundColor Yellow
 }
-& python @genArgs
-if ($LASTEXITCODE -ne 0) { throw "生成清单失败" }
 
 if ($SyncSite) {
     Write-Host "=== 同步清单与 blob 到 app/update/ ===" -ForegroundColor Cyan
@@ -213,11 +211,11 @@ if ($SyncSite) {
     }
 }
 
-Write-Host "=== [6/6] 自动自检（ZIP 完整性 + 禁止运行期垃圾 + 清单/blob/exe 哈希一致） ===" -ForegroundColor Cyan
+Write-Host "=== [6/6] 自动自检（ZIP 完整性 + 禁止运行期垃圾 + 地图清单/blob 哈希一致） ===" -ForegroundColor Cyan
 $verifyScript = @"
 import hashlib, json, os, sys, zipfile
 
-upd_dir, stage_dir, nav_zip, pkg_zip, with_map = sys.argv[1:6]
+upd_dir, stage_dir, app_dir, nav_zip, pkg_zip, with_map = sys.argv[1:7]
 with_map = (with_map == "1")
 FORBIDDEN = ("status.json", "chain_cache", ".log", ".update/", "app/update/", "manual_marks.json", "profiles/local-")
 
@@ -237,21 +235,34 @@ check_zip(nav_zip)
 if with_map:
     check_zip(pkg_zip)
 
-man = json.load(open(os.path.join(upd_dir, "manifest.json"), encoding="utf-8"))
-for e in man["nav"]["files"]:
-    bp = os.path.join(upd_dir, "files", e["h"])
-    sp = os.path.join(stage_dir, *e["p"].split("/"))
-    for tag, p in (("blob", bp), ("stage", sp)):
-        if not os.path.isfile(p):
-            raise SystemExit(f"缺失 {tag}: {p}")
-        h = hashlib.sha256(open(p, "rb").read()).hexdigest()
-        s = os.path.getsize(p)
+man_path = os.path.join(upd_dir, "manifest.json")
+if os.path.isfile(man_path):
+    man = json.load(open(man_path, encoding="utf-8"))
+    sec = man.get("map")
+    if sec is None:
+        raise SystemExit("清单里缺少 map 段")
+    # urlMode=path 时客户端按站点原始路径取文件，不生成 blob；只有 hash 模式才校验 blob。
+    check_blob = sec.get("urlMode", "hash") == "hash"
+    for e in sec["files"]:
+        sp = os.path.join(app_dir, *e["p"].split("/"))
+        if not os.path.isfile(sp):
+            raise SystemExit(f"缺失源文件: {sp}")
+        h = hashlib.sha256(open(sp, "rb").read()).hexdigest()
+        s = os.path.getsize(sp)
         if h != e["h"] or s != e["s"]:
-            raise SystemExit(f"哈希/大小不一致 ({tag}): {e['p']} got={h[:8]}/{s} want={e['h'][:8]}/{e['s']}")
-print(f"MANIFEST OK: nav={man['nav']['version']} build={man['nav'].get('build')} files={man['nav']['count']} notes={len(man['nav'].get('notes', []))}")
+            raise SystemExit(f"源文件哈希/大小不一致: {e['p']} got={h[:8]}/{s} want={e['h'][:8]}/{e['s']}")
+        if check_blob:
+            bp = os.path.join(upd_dir, "files", e["h"])
+            if not os.path.isfile(bp):
+                raise SystemExit(f"缺失 blob: {bp}")
+            if hashlib.sha256(open(bp, "rb").read()).hexdigest() != e["h"]:
+                raise SystemExit(f"blob 哈希不一致: {e['p']}")
+    print(f"MANIFEST OK: map={sec['version']} files={sec['count']} notes={len(sec.get('notes', []))}")
+else:
+    print("MANIFEST SKIP: 未生成清单")
 "@
 
-& python -c $verifyScript $updOut $stageDir $navZip $pkgZip $withMapFlag
+& python -c $verifyScript $updOut $stageDir (Join-Path $repoDir "app") $navZip $pkgZip $withMapFlag
 if ($LASTEXITCODE -ne 0) { throw "发布产物自检未通过！" }
 
-Write-Host "`n全部完成！产物位于 $relDir，清单位于 $updOut" -ForegroundColor Green
+Write-Host "`n全部完成！产物位于 $relDir" -ForegroundColor Green
