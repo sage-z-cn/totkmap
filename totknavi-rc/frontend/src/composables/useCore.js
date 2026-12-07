@@ -116,14 +116,21 @@ export async function discover() {
   return false
 }
 
+// 请求超时：核心卡住/端口半开时，fetch 会一直挂着，调用方（停止按钮的 toggling 锁）
+// 就被永久占住，表现为「点了没反应」。所有 core 请求都必须有上限。
+const REQ_TIMEOUT = 3000
+
 async function jget(path) {
-  const r = await fetch(api.value + path + (path.includes('?') ? '&' : '?') + 't=' + Date.now(), { cache: 'no-store' })
+  const r = await fetch(api.value + path + (path.includes('?') ? '&' : '?') + 't=' + Date.now(), {
+    cache: 'no-store', signal: AbortSignal.timeout(REQ_TIMEOUT)
+  })
   return await r.json()
 }
 
 async function jpost(path, body) {
   const r = await fetch(api.value + path, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    signal: AbortSignal.timeout(REQ_TIMEOUT)
   })
   return await r.json()
 }
@@ -243,6 +250,19 @@ export async function arrangeWindow() {
     if (r && (r.moved || r.ok)) return
     if (r && MOVE_NO_RETRY.includes(r.reason)) return
   }
+}
+
+// setLocateIdle 把界面强制复位到待命。
+// phase 是模块级 ref，核心退出后没人清它，界面会一直停在「正在找游戏」；
+// 那颗按钮此时又是「停止」，点了没反应就成了死状态。停止动作必须无条件落到这里。
+// 不清 key/family：它们只决定文案口径（模拟器四步 / PC 三步），清成 emu 会让
+// PC 用户看到「请先启动 Ryujinx / Eden」这种错提示。
+export function setLocateIdle() {
+  phase.value = 'idle'
+  locateRunning.value = false
+  verified.value = false
+  mapArmed = false
+  pos.ok = false
 }
 
 // ---- 轮询：一次拿齐 control + pos ----
@@ -399,10 +419,12 @@ export async function networkCheck() {
 }
 
 export async function stopLocate() {
-  if (!api.value) return
-  await jpost('/control', { target: 'locate', action: 'stop' })
-  mapArmed = false          // 停止即取消武装；已开过也不复位（本会话只开一次）
-  verified.value = false
+  // 强制停止：先把界面无条件落到待命，再顺手通知核心。
+  // 原先第一行 `if (!api.value) return` 会把点击直接吞掉——核心已退出时界面就
+  // 永远卡在「正在找游戏 + 停止」这个死状态。核心不在 / 请求失败都不影响复位。
+  setLocateIdle()
+  if (!api.value && !(await discover())) return
+  try { await jpost('/control', { target: 'locate', action: 'stop' }) } catch (e) { /* 核心不在也无所谓 */ }
   await refresh()
 }
 
