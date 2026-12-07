@@ -164,6 +164,7 @@ docs/**
 !docs/FEATURES.md
 !docs/RELEASE-NOTES.md
 !docs/TOTKnavi-PC定位技术与真身追踪手册.md
+!docs/DRAGON-VOICE.md
 # 任务中间校对底表（运行产物已打入 app/data/task-plan.js，底表不入库）
 tasks/
 TOTKmap-*-待确认.*

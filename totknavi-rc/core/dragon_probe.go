@@ -28,6 +28,9 @@ type dragonRail struct {
 	Points   []dragonRailPoint
 	Cum      []float64
 	TotalLen float64
+	// LayerAt 每个采样点所属层级（18 地上 / 19 地下 / 20 天空），与 tracker.layerOf 同口径。
+	// 用来沿轨道前推算出「还有多久下潜 / 多久回到地面」。
+	LayerAt []int
 }
 
 type dragonItemJSON struct {
@@ -110,6 +113,11 @@ func loadDragonRails(appRoot string) ([]dragonRail, string, error) {
 		}
 		if len(r.Cum) > 0 {
 			r.TotalLen = r.Cum[len(r.Cum)-1]
+		}
+		// 逐点层级：与 tracker.layerOf 同口径（天空轨整条算 20，其余按 gz<-80 判地下）。
+		r.LayerAt = make([]int, len(r.Points))
+		for k := range r.Points {
+			r.LayerAt[k] = railPointLayer(it.Layer, r.Points[k].Z)
 		}
 		rails = append(rails, r)
 	}

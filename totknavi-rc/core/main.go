@@ -62,6 +62,8 @@ func main() {
 			autoOpen = false
 		case a == "--no-save":
 			useSaveScan = false
+		case a == "--dragon-debug":
+			dragonDebug = true
 		case a == "--tls":
 			tlsMode = true
 		case strings.HasPrefix(a, "--tls-cert-dir="):
